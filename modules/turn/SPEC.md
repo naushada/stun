@@ -53,7 +53,8 @@ Project-wide rules that apply to this and every later module:
 - **Socket I/O via `framework::UdpSocket`.** Socket creation, `bind`, datagram
   `send`/`recv`, and `close` go through a small RAII `UdpSocket` wrapper (libevent
   `evutil_*` shims). No module calls `socket`/`sendto`/`recvfrom`/`close` directly.
-  Name resolution (`getaddrinfo`) is a deliberate, thin exception.
+  Name resolution (`getaddrinfo`) is a deliberate, thin exception. `bufferevent_*`
+  is reserved for the deferred TCP/TLS transports (it is stream-only, not UDP).
 - **Logging API.** The shared `logging/` library exposes one
   `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
   for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the
