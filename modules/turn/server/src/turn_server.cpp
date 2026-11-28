@@ -7,7 +7,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -85,23 +84,12 @@ Message make_data_indication(const Endpoint& peer, const std::vector<uint8_t>& d
 TurnServer::TurnServer(std::string relay_address, uint16_t port)
     : relay_address_(std::move(relay_address)), port_(port) {}
 
-TurnServer::~TurnServer() {
-    for (const auto& [key, fd] : relay_fds_) close(fd);
-    if (client_fd_ >= 0) close(client_fd_);
-}
-
 int TurnServer::run() {
-    client_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-    if (client_fd_ < 0) {
+    if (!client_sock_.open(AF_INET)) {
         TURN_LOG_ERROR("turn", "socket failed");
         return 1;
     }
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(port_);
-    if (bind(client_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (!client_sock_.bind(port_)) {
         TURN_LOG_ERROR("turn", "bind failed on udp/%u", static_cast<unsigned>(port_));
         return 1;
     }
@@ -109,7 +97,7 @@ int TurnServer::run() {
     TURN_LOG_NOTICE("turn", "listening on udp/%u, relay address %s",
                     static_cast<unsigned>(port_), relay_address_.c_str());
 
-    loop_.add_read(client_fd_, [this](int) { handle_client_readable(); });
+    loop_.add_read(client_sock_.fd(), [this](int) { handle_client_readable(); });
     loop_.add_timer(std::chrono::seconds(1), [this] { expire_allocations(); });
 
     loop_.run();
@@ -120,8 +108,8 @@ void TurnServer::handle_client_readable() {
     std::vector<uint8_t> buffer(65536);
     sockaddr_storage from{};
     socklen_t from_len = sizeof(from);
-    ssize_t n = recvfrom(client_fd_, buffer.data(), buffer.size(), 0,
-                         reinterpret_cast<sockaddr*>(&from), &from_len);
+    ssize_t n = client_sock_.receive_from(reinterpret_cast<sockaddr*>(&from), &from_len,
+                                          buffer.data(), buffer.size());
     if (n < 0) {
         TURN_LOG_ERROR("turn", "recvfrom failed");
         return;
@@ -139,30 +127,22 @@ void TurnServer::expire_allocations() {
 }
 
 void TurnServer::remove_allocation(const std::string& client_key) {
-    auto fit = relay_fds_.find(client_key);
-    if (fit != relay_fds_.end()) {
-        loop_.remove_read(fit->second);
-        relay_fd_to_client_.erase(fit->second);
-        close(fit->second);
-        relay_fds_.erase(fit);
+    auto sit = relay_socks_.find(client_key);
+    if (sit != relay_socks_.end()) {
+        loop_.remove_read(sit->second.fd());
+        relay_fd_to_client_.erase(sit->second.fd());
+        relay_socks_.erase(sit);  // UdpSocket destructor closes the fd
     }
     allocations_.erase(client_key);
     client_addrs_.erase(client_key);
     TURN_LOG_INFO("turn", "removed allocation for %s", client_key.c_str());
 }
 
-int TurnServer::create_relay_socket() {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return -1;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = 0;  // ephemeral port
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
+framework::UdpSocket TurnServer::create_relay_socket() {
+    framework::UdpSocket sock(AF_INET);
+    if (!sock.valid()) return framework::UdpSocket();
+    if (!sock.bind(0)) return framework::UdpSocket();  // destructor closes on failure
+    return sock;
 }
 
 void TurnServer::handle_datagram(const std::vector<uint8_t>& data, const sockaddr* from,
@@ -236,8 +216,8 @@ void TurnServer::handle_allocate(const Message& msg, const sockaddr* from, sockl
         return;
     }
 
-    int relay_fd = create_relay_socket();
-    if (relay_fd < 0) {
+    framework::UdpSocket relay_sock = create_relay_socket();
+    if (!relay_sock.valid()) {
         send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), from, from_len);
         return;
     }
@@ -245,7 +225,7 @@ void TurnServer::handle_allocate(const Message& msg, const sockaddr* from, sockl
     uint16_t relayed_port = 0;
     sockaddr_in bound{};
     socklen_t bound_len = sizeof(bound);
-    if (getsockname(relay_fd, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0)
+    if (relay_sock.local_address(reinterpret_cast<sockaddr*>(&bound), &bound_len))
         relayed_port = ntohs(bound.sin_port);
 
     Allocation alloc;
@@ -254,7 +234,8 @@ void TurnServer::handle_allocate(const Message& msg, const sockaddr* from, sockl
     alloc.expires_at = SteadyClock::now() + std::chrono::seconds(kDefaultAllocationLifetime);
 
     allocations_[client_key] = alloc;
-    relay_fds_[client_key] = relay_fd;
+    relay_socks_.emplace(client_key, std::move(relay_sock));
+    int relay_fd = relay_socks_.at(client_key).fd();
     relay_fd_to_client_[relay_fd] = client_key;
     loop_.add_read(relay_fd, [this](int fd) { handle_peer_data(fd); });
 
@@ -396,10 +377,10 @@ void TurnServer::handle_send_indication(const Message& msg, const std::string& c
     socklen_t sa_len = 0;
     if (!stun::endpoint_to_sockaddr(peer, sa, sa_len)) return;
 
-    auto fit = relay_fds_.find(client_key);
-    if (fit == relay_fds_.end()) return;
-    sendto(fit->second, data->value.data(), data->value.size(), 0,
-           reinterpret_cast<sockaddr*>(&sa), sa_len);
+    auto fit = relay_socks_.find(client_key);
+    if (fit == relay_socks_.end()) return;
+    fit->second.send_to(reinterpret_cast<sockaddr*>(&sa), sa_len,
+                        data->value.data(), data->value.size());
 
     // Cache the peer address and refresh the permission on activity.
     ClientAddr pa;
@@ -429,10 +410,10 @@ void TurnServer::handle_channel_data(const std::vector<uint8_t>& data, const soc
     auto pit = peer_addrs_.find(*peer_key);
     if (pit == peer_addrs_.end()) return;  // no known peer address -> drop
 
-    auto fit = relay_fds_.find(client_key);
-    if (fit == relay_fds_.end()) return;
-    sendto(fit->second, cd.data.data(), cd.data.size(), 0,
-           reinterpret_cast<sockaddr*>(&pit->second.addr), pit->second.len);
+    auto fit = relay_socks_.find(client_key);
+    if (fit == relay_socks_.end()) return;
+    fit->second.send_to(reinterpret_cast<sockaddr*>(&pit->second.addr), pit->second.len,
+                        cd.data.data(), cd.data.size());
 }
 
 void TurnServer::handle_peer_data(int relay_fd) {
@@ -442,12 +423,14 @@ void TurnServer::handle_peer_data(int relay_fd) {
 
     auto ait = allocations_.find(client_key);
     if (ait == allocations_.end()) return;
+    auto sit = relay_socks_.find(client_key);
+    if (sit == relay_socks_.end()) return;
 
     std::vector<uint8_t> buffer(65536);
     sockaddr_storage peer{};
     socklen_t peer_len = sizeof(peer);
-    ssize_t n = recvfrom(relay_fd, buffer.data(), buffer.size(), 0,
-                         reinterpret_cast<sockaddr*>(&peer), &peer_len);
+    ssize_t n = sit->second.receive_from(reinterpret_cast<sockaddr*>(&peer), &peer_len,
+                                         buffer.data(), buffer.size());
     if (n < 0) return;
 
     Endpoint peer_ep = stun::endpoint_from_sockaddr(reinterpret_cast<sockaddr*>(&peer));
@@ -479,12 +462,12 @@ void TurnServer::handle_peer_data(int relay_fd) {
 
 void TurnServer::send_to(const sockaddr* to, socklen_t to_len,
                          const std::vector<uint8_t>& data) {
-    sendto(client_fd_, data.data(), data.size(), 0, to, to_len);
+    client_sock_.send_to(to, to_len, data.data(), data.size());
 }
 
 void TurnServer::send_response(const Message& response, const sockaddr* to, socklen_t to_len) {
     std::vector<uint8_t> packet = response.encode();
-    sendto(client_fd_, packet.data(), packet.size(), 0, to, to_len);
+    client_sock_.send_to(to, to_len, packet.data(), packet.size());
 }
 
 }  // namespace stun::turn::server

@@ -2,6 +2,7 @@
 
 #include "event_loop.h"
 #include "net.h"
+#include "udp_socket.h"
 
 #include "log.h"
 
@@ -21,31 +22,26 @@ int main(int argc, char** argv) {
     uint16_t listen_port =
         (argc > 1) ? static_cast<uint16_t>(std::strtoul(argv[1], nullptr, 10)) : 3478;
 
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) {
+    framework::UdpSocket sock(AF_INET);
+    if (!sock.valid()) {
         STUN_LOG_ERROR("server", "socket failed");
         return 1;
     }
 
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(listen_port);
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (!sock.bind(listen_port)) {
         STUN_LOG_ERROR("server", "bind failed on udp/%u", static_cast<unsigned>(listen_port));
-        close(fd);
         return 1;
     }
 
     STUN_LOG_NOTICE("server", "listening on udp/%u", static_cast<unsigned>(listen_port));
 
     framework::EventLoop loop;
-    loop.add_read(fd, [fd](int) {
+    loop.add_read(sock.fd(), [&sock](int) {
         std::vector<uint8_t> buffer(2048);
         sockaddr_storage from{};
         socklen_t from_len = sizeof(from);
-        ssize_t n = recvfrom(fd, buffer.data(), buffer.size(), 0,
-                             reinterpret_cast<sockaddr*>(&from), &from_len);
+        ssize_t n = sock.receive_from(reinterpret_cast<sockaddr*>(&from), &from_len,
+                                      buffer.data(), buffer.size());
         if (n < 0) {
             STUN_LOG_ERROR("server", "recvfrom failed");
             return;
@@ -66,8 +62,7 @@ int main(int argc, char** argv) {
         stun::Message response = stun::server::make_binding_response(request, client);
         std::vector<uint8_t> packet = response.encode();
 
-        sendto(fd, packet.data(), packet.size(), 0,
-               reinterpret_cast<sockaddr*>(&from), from_len);
+        sock.send_to(reinterpret_cast<sockaddr*>(&from), from_len, packet.data(), packet.size());
 
         STUN_LOG_INFO("server", "responded to %s:%u",
                       client.address.c_str(), static_cast<unsigned>(client.port));

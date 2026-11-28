@@ -49,8 +49,11 @@ Project-wide rules that apply to this and every later module:
 - **Event loop via libevent.** Readiness notification, timers, and signals go
   through a thin `framework::EventLoop` wrapper over libevent, which is portable
   across epoll/kqueue/select/Winsock. Servers never call `poll`/`select`/`epoll`
-  or a blocking recv loop directly. Socket creation and datagram `send`/`recv`
-  stay in one place (libevent abstracts the loop, not UDP datagram I/O).
+  or a blocking recv loop directly.
+- **Socket I/O via `framework::UdpSocket`.** Socket creation, `bind`, datagram
+  `send`/`recv`, and `close` go through a small RAII `UdpSocket` wrapper (libevent
+  `evutil_*` shims). No module calls `socket`/`sendto`/`recvfrom`/`close` directly.
+  Name resolution (`getaddrinfo`) is a deliberate, thin exception.
 - **Logging API.** The shared `logging/` library exposes one
   `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
   for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the

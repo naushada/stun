@@ -5,6 +5,7 @@
 #include "turn.h"
 
 #include "event_loop.h"
+#include "udp_socket.h"
 
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -44,7 +45,7 @@ class TurnServer {
 public:
     // `relay_address` is the IP advertised in XOR-RELAYED-ADDRESS.
     TurnServer(std::string relay_address, uint16_t port);
-    ~TurnServer();
+    ~TurnServer() = default;
     TurnServer(const TurnServer&) = delete;
     TurnServer& operator=(const TurnServer&) = delete;
 
@@ -59,18 +60,19 @@ private:
 
     std::string relay_address_;
     uint16_t port_;
-    int client_fd_ = -1;
-    framework::EventLoop loop_;
+    framework::UdpSocket client_sock_;
 
-    std::map<std::string, Allocation> allocations_;   // client_key -> allocation
-    std::map<std::string, int> relay_fds_;            // client_key -> relay fd
-    std::map<int, std::string> relay_fd_to_client_;   // relay fd -> client_key
-    std::map<std::string, ClientAddr> client_addrs_;  // client_key -> client sockaddr
-    std::map<std::string, ClientAddr> peer_addrs_;    // addr_key -> peer sockaddr
+    std::map<std::string, Allocation> allocations_;           // client_key -> allocation
+    std::map<std::string, framework::UdpSocket> relay_socks_; // client_key -> relay socket
+    std::map<int, std::string> relay_fd_to_client_;           // relay fd -> client_key
+    std::map<std::string, ClientAddr> client_addrs_;          // client_key -> client sockaddr
+    std::map<std::string, ClientAddr> peer_addrs_;            // addr_key -> peer sockaddr
+
+    framework::EventLoop loop_;  // declared last so it is destroyed first
 
     void expire_allocations();
     void remove_allocation(const std::string& client_key);
-    int create_relay_socket();
+    framework::UdpSocket create_relay_socket();
 
     void handle_client_readable();
     void handle_datagram(const std::vector<uint8_t>& data, const sockaddr* from,
