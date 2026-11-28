@@ -31,6 +31,10 @@ public:
     // Run the loop until stop() is called or SIGINT/SIGTERM is received.
     void run();
 
+    // Run the loop for at most `timeout`, then return. A callback may call
+    // stop() to return earlier.
+    void run_for(std::chrono::milliseconds timeout);
+
     // Request the running loop to stop.
     void stop();
 

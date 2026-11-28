@@ -130,6 +130,26 @@ void EventLoop::run() {
     if (sigterm) event_free(sigterm);
 }
 
+void EventLoop::run_for(std::chrono::milliseconds timeout) {
+    struct event* timeout_ev =
+        event_new(impl_->base, -1, EV_TIMEOUT,
+                  [](evutil_socket_t, short, void* arg) {
+                      event_base_loopbreak(static_cast<struct event_base*>(arg));
+                  },
+                  impl_->base);
+    if (!timeout_ev) throw std::runtime_error("event_new failed");
+    timeval tv{};
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(timeout).count();
+    tv.tv_sec = static_cast<time_t>(us / 1000000);
+    tv.tv_usec = static_cast<suseconds_t>(us % 1000000);
+    if (event_add(timeout_ev, &tv) < 0) {
+        event_free(timeout_ev);
+        throw std::runtime_error("event_add failed");
+    }
+    event_base_dispatch(impl_->base);
+    event_free(timeout_ev);
+}
+
 void EventLoop::stop() {
     event_base_loopbreak(impl_->base);
 }

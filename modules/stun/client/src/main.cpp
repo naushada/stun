@@ -1,14 +1,16 @@
 #include "stun_client.h"
 
+#include "event_loop.h"
+
 #include "log.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -79,14 +81,20 @@ int main(int argc, char** argv) {
     }
     freeaddrinfo(res);
 
-    timeval timeout{5, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-
+    // Wait for the response (with a timeout) on the libevent loop.
     std::vector<uint8_t> buffer(2048);
     sockaddr_storage from{};
     socklen_t from_len = sizeof(from);
-    ssize_t n = recvfrom(fd, buffer.data(), buffer.size(), 0,
-                         reinterpret_cast<sockaddr*>(&from), &from_len);
+    ssize_t n = -1;
+
+    framework::EventLoop loop;
+    loop.add_read(fd, [&](int) {
+        n = recvfrom(fd, buffer.data(), buffer.size(), 0,
+                     reinterpret_cast<sockaddr*>(&from), &from_len);
+        loop.stop();
+    });
+    loop.run_for(std::chrono::seconds(5));
+    loop.remove_read(fd);
     close(fd);
 
     if (n < 0) {
