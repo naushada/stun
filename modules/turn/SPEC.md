@@ -251,9 +251,9 @@ lengths `< 256` or `>= 65536`; the receiver disambiguates by the first octet.
 The codec (`stun::frame_tcp` + `stun::StreamParser`) lives in `stun_core`.
 
 Phases:
-1. **Framing codec** (this section) — done.
-2. **TCP transport** — a libevent `bufferevent` connection/listener in
-   `framework`, then a TURN listener that frames + dispatches requests.
+1. **Framing codec** — done.
+2. **TCP transport** — done: `framework` `TcpConnection`/`TcpListener`, plus a
+   TURN TCP listener on the same port that frames + dispatches requests.
 3. **TCP relay** (`REQUESTED-TRANSPORT=6`) — relay over TCP to peers.
 4. **TLS** — `bufferevent_openssl` + a certificate.
 

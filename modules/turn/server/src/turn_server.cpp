@@ -123,6 +123,25 @@ void NonceStore::prune(std::chrono::steady_clock::time_point now) {
     }
 }
 
+// --- ClientConn -------------------------------------------------------------
+
+ClientConn ClientConn::udp(const sockaddr* addr, socklen_t len) {
+    ClientConn c;
+    c.kind = Kind::Udp;
+    c.peer = stun::endpoint_from_sockaddr(addr);
+    std::memcpy(&c.udp_addr, addr, len);
+    c.udp_len = len;
+    return c;
+}
+
+ClientConn ClientConn::tcp(framework::TcpConnection* conn, Endpoint peer) {
+    ClientConn c;
+    c.kind = Kind::Tcp;
+    c.peer = std::move(peer);
+    c.tcp_conn = conn;
+    return c;
+}
+
 // --- TurnServer -------------------------------------------------------------
 
 TurnServer::TurnServer(std::string relay_address, uint16_t port, std::string realm,
@@ -144,7 +163,17 @@ int TurnServer::run() {
         return 1;
     }
 
-    TURN_LOG_NOTICE("turn", "listening on udp/%u, relay address %s",
+    tcp_listener_ = std::make_unique<framework::TcpListener>(loop_.base(), port_);
+    if (tcp_listener_->valid()) {
+        tcp_listener_->set_accept_callback([this](evutil_socket_t fd, const sockaddr* addr,
+                                                  socklen_t len) {
+            on_tcp_accept(fd, addr, len);
+        });
+    } else {
+        TURN_LOG_WARNING("turn", "tcp listen failed on tcp/%u", static_cast<unsigned>(port_));
+    }
+
+    TURN_LOG_NOTICE("turn", "listening on udp+tcp/%u, relay address %s",
                     static_cast<unsigned>(port_), relay_address_.c_str());
 
     loop_.add_read(client_sock_.fd(), [this](int) { handle_client_readable(); });
@@ -185,7 +214,7 @@ void TurnServer::handle_client_readable() {
         return;
     }
     handle_datagram(std::vector<uint8_t>(buffer.begin(), buffer.begin() + n),
-                    reinterpret_cast<sockaddr*>(&from), from_len);
+                    ClientConn::udp(reinterpret_cast<sockaddr*>(&from), from_len));
 }
 
 void TurnServer::expire_allocations() {
@@ -204,7 +233,7 @@ void TurnServer::remove_allocation(const std::string& client_key) {
         relay_socks_.erase(sit);  // UdpSocket destructor closes the fd
     }
     allocations_.erase(client_key);
-    client_addrs_.erase(client_key);
+    client_conns_.erase(client_key);
     TURN_LOG_INFO("turn", "removed allocation for %s", client_key.c_str());
 }
 
@@ -215,11 +244,10 @@ framework::UdpSocket TurnServer::create_relay_socket() {
     return sock;
 }
 
-void TurnServer::handle_datagram(const std::vector<uint8_t>& data, const sockaddr* from,
-                                 socklen_t from_len) {
+void TurnServer::handle_datagram(const std::vector<uint8_t>& data, const ClientConn& conn) {
     if (data.empty()) return;
     if (looks_like_channel_data(data[0])) {
-        handle_channel_data(data, from, from_len);
+        handle_channel_data(data, conn);
         return;
     }
 
@@ -230,71 +258,65 @@ void TurnServer::handle_datagram(const std::vector<uint8_t>& data, const sockadd
         TURN_LOG_DEBUG("turn", "decode failed: %s", e.what());
         return;
     }
-    handle_stun(msg, from, from_len);
+    handle_stun(msg, conn);
 }
 
-void TurnServer::handle_stun(const Message& msg, const sockaddr* from, socklen_t from_len) {
+void TurnServer::handle_stun(const Message& msg, const ClientConn& conn) {
     MessageClass cls = class_of(msg.type);
     uint16_t method = method_of(msg.type);
 
     if (cls == MessageClass::Indication) {
-        if (method == kMethodSend) {
-            Endpoint client = stun::endpoint_from_sockaddr(from);
-            handle_send_indication(msg, addr_key(client));
-        }
+        if (method == kMethodSend) handle_send_indication(msg, addr_key(conn.peer));
         return;
     }
 
     if (cls != MessageClass::Request) return;  // ignore responses and unknown classes
 
-    // Requests must authenticate with long-term credentials.
     if (auto challenge = authenticate(msg)) {
-        send_response(*challenge, from, from_len);
+        send_response(*challenge, conn);
         return;
     }
 
     switch (method) {
     case kMethodAllocate:
-        handle_allocate(msg, from, from_len);
+        handle_allocate(msg, conn);
         break;
     case kMethodRefresh:
-        handle_refresh(msg, from, from_len);
+        handle_refresh(msg, conn);
         break;
     case kMethodCreatePermission:
-        handle_create_permission(msg, from, from_len);
+        handle_create_permission(msg, conn);
         break;
     case kMethodChannelBind:
-        handle_channel_bind(msg, from, from_len);
+        handle_channel_bind(msg, conn);
         break;
     default:
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
     }
 }
 
-void TurnServer::handle_allocate(const Message& msg, const sockaddr* from, socklen_t from_len) {
+void TurnServer::handle_allocate(const Message& msg, const ClientConn& conn) {
     const Attribute* rt = msg.find(kAttrRequestedTransport);
     if (rt == nullptr) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
     auto proto = decode_requested_transport(rt->value);
     if (!proto.has_value() || *proto != kProtoUdp) {
         send_response(make_error_response(msg, ErrorCode{442, "Unsupported Transport Protocol"}),
-                      from, from_len);
+                      conn);
         return;
     }
 
-    Endpoint client = stun::endpoint_from_sockaddr(from);
-    std::string client_key = addr_key(client);
+    std::string client_key = addr_key(conn.peer);
     if (allocations_.count(client_key)) {
-        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), from,
-                      from_len);
+        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), conn);
         return;
     }
 
     framework::UdpSocket relay_sock = create_relay_socket();
     if (!relay_sock.valid()) {
-        send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), conn);
         return;
     }
 
@@ -315,25 +337,20 @@ void TurnServer::handle_allocate(const Message& msg, const sockaddr* from, sockl
     relay_fd_to_client_[relay_fd] = client_key;
     loop_.add_read(relay_fd, [this](int fd) { handle_peer_data(fd); });
 
-    ClientAddr ca;
-    std::memcpy(&ca.addr, from, from_len);
-    ca.len = from_len;
-    client_addrs_[client_key] = ca;
+    client_conns_[client_key] = conn;
 
     Endpoint relayed{relay_address_, relayed_port, kFamilyIPv4};
-    send_response(make_allocate_response(msg, relayed, client, kDefaultAllocationLifetime), from,
-                  from_len);
+    send_response(make_allocate_response(msg, relayed, conn.peer, kDefaultAllocationLifetime),
+                  conn);
     TURN_LOG_INFO("turn", "allocated relay %s:%u for %s", relay_address_.c_str(),
                   static_cast<unsigned>(relayed_port), client_key.c_str());
 }
 
-void TurnServer::handle_refresh(const Message& msg, const sockaddr* from, socklen_t from_len) {
-    Endpoint client = stun::endpoint_from_sockaddr(from);
-    std::string client_key = addr_key(client);
+void TurnServer::handle_refresh(const Message& msg, const ClientConn& conn) {
+    std::string client_key = addr_key(conn.peer);
     auto it = allocations_.find(client_key);
     if (it == allocations_.end()) {
-        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), from,
-                      from_len);
+        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), conn);
         return;
     }
 
@@ -346,22 +363,19 @@ void TurnServer::handle_refresh(const Message& msg, const sockaddr* from, sockle
 
     if (lifetime == 0) {
         remove_allocation(client_key);
-        send_response(make_refresh_response(msg, 0), from, from_len);
+        send_response(make_refresh_response(msg, 0), conn);
         return;
     }
 
     it->second.expires_at = SteadyClock::now() + std::chrono::seconds(lifetime);
-    send_response(make_refresh_response(msg, lifetime), from, from_len);
+    send_response(make_refresh_response(msg, lifetime), conn);
 }
 
-void TurnServer::handle_create_permission(const Message& msg, const sockaddr* from,
-                                          socklen_t from_len) {
-    Endpoint client = stun::endpoint_from_sockaddr(from);
-    std::string client_key = addr_key(client);
+void TurnServer::handle_create_permission(const Message& msg, const ClientConn& conn) {
+    std::string client_key = addr_key(conn.peer);
     auto it = allocations_.find(client_key);
     if (it == allocations_.end()) {
-        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), from,
-                      from_len);
+        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), conn);
         return;
     }
 
@@ -379,33 +393,30 @@ void TurnServer::handle_create_permission(const Message& msg, const sockaddr* fr
     }
 
     if (!any) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
-    send_response(make_create_permission_response(msg), from, from_len);
+    send_response(make_create_permission_response(msg), conn);
 }
 
-void TurnServer::handle_channel_bind(const Message& msg, const sockaddr* from,
-                                     socklen_t from_len) {
-    Endpoint client = stun::endpoint_from_sockaddr(from);
-    std::string client_key = addr_key(client);
+void TurnServer::handle_channel_bind(const Message& msg, const ClientConn& conn) {
+    std::string client_key = addr_key(conn.peer);
     auto it = allocations_.find(client_key);
     if (it == allocations_.end()) {
-        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), from,
-                      from_len);
+        send_response(make_error_response(msg, ErrorCode{437, "Allocation Mismatch"}), conn);
         return;
     }
 
     const Attribute* cn = msg.find(kAttrChannelNumber);
     const Attribute* xp = msg.find(kAttrXorPeerAddress);
     if (cn == nullptr || xp == nullptr) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
 
     auto channel = decode_channel_number(cn->value);
     if (!channel.has_value() || *channel < kChannelMin || *channel > kChannelMax) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
 
@@ -413,22 +424,21 @@ void TurnServer::handle_channel_bind(const Message& msg, const sockaddr* from,
     try {
         peer = decode_mapped_address(xp->value, msg.transaction_id, true);
     } catch (const std::exception&) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
 
     auto now = SteadyClock::now();
     if (!it->second.bind_channel(*channel, peer, now,
                                  std::chrono::seconds(kDefaultPermissionLifetime))) {
-        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), from, from_len);
+        send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
         return;
     }
 
-    // Remember the peer's address so client->peer ChannelData can be relayed.
     ClientAddr pa;
     if (stun::endpoint_to_sockaddr(peer, pa.addr, pa.len)) peer_addrs_[addr_key(peer)] = pa;
 
-    send_response(make_channel_bind_response(msg, *channel), from, from_len);
+    send_response(make_channel_bind_response(msg, *channel), conn);
 }
 
 void TurnServer::handle_send_indication(const Message& msg, const std::string& client_key) {
@@ -458,7 +468,6 @@ void TurnServer::handle_send_indication(const Message& msg, const std::string& c
     fit->second.send_to(reinterpret_cast<sockaddr*>(&sa), sa_len,
                         data->value.data(), data->value.size());
 
-    // Cache the peer address and refresh the permission on activity.
     ClientAddr pa;
     std::memcpy(&pa.addr, &sa, sa_len);
     pa.len = sa_len;
@@ -466,10 +475,8 @@ void TurnServer::handle_send_indication(const Message& msg, const std::string& c
     ait->second.add_permission(peer, now, std::chrono::seconds(kDefaultPermissionLifetime));
 }
 
-void TurnServer::handle_channel_data(const std::vector<uint8_t>& data, const sockaddr* from,
-                                     socklen_t from_len) {
-    Endpoint client = stun::endpoint_from_sockaddr(from);
-    std::string client_key = addr_key(client);
+void TurnServer::handle_channel_data(const std::vector<uint8_t>& data, const ClientConn& conn) {
+    std::string client_key = addr_key(conn.peer);
     auto it = allocations_.find(client_key);
     if (it == allocations_.end()) return;
 
@@ -513,37 +520,94 @@ void TurnServer::handle_peer_data(int relay_fd) {
     auto now = SteadyClock::now();
     if (!ait->second.permitted(peer_ep, now)) return;  // drop
 
-    // Cache the peer address and refresh the permission on activity.
     ClientAddr pa;
     std::memcpy(&pa.addr, &peer, peer_len);
     pa.len = peer_len;
     peer_addrs_[addr_key(peer_ep)] = pa;
     ait->second.add_permission(peer_ep, now, std::chrono::seconds(kDefaultPermissionLifetime));
 
-    auto cit = client_addrs_.find(client_key);
-    if (cit == client_addrs_.end()) return;
+    auto cit = client_conns_.find(client_key);
+    if (cit == client_conns_.end()) return;
+    const ClientConn& cc = cit->second;
 
-    auto chan = ait->second.channel_for_peer(peer_ep);
-    if (chan.has_value()) {
-        ChannelData cd;
-        cd.channel = *chan;
-        cd.data.assign(buffer.begin(), buffer.begin() + n);
-        send_to(reinterpret_cast<sockaddr*>(&cit->second.addr), cit->second.len, cd.encode());
-    } else {
-        Message ind = make_data_indication(
-            peer_ep, std::vector<uint8_t>(buffer.begin(), buffer.begin() + n));
-        send_response(ind, reinterpret_cast<sockaddr*>(&cit->second.addr), cit->second.len);
+    // ChannelData is UDP-only; TCP clients always receive Data indications.
+    if (cc.kind == ClientConn::Kind::Udp) {
+        auto chan = ait->second.channel_for_peer(peer_ep);
+        if (chan.has_value()) {
+            ChannelData cd;
+            cd.channel = *chan;
+            cd.data.assign(buffer.begin(), buffer.begin() + n);
+            send_channel_data(cc, cd.encode());
+            return;
+        }
+    }
+
+    Message ind = make_data_indication(
+        peer_ep, std::vector<uint8_t>(buffer.begin(), buffer.begin() + n));
+    send_response(ind, cc);
+}
+
+void TurnServer::on_tcp_accept(evutil_socket_t fd, const sockaddr* addr, socklen_t len) {
+    auto client = std::make_unique<TcpClient>();
+    client->peer = stun::endpoint_from_sockaddr(addr);
+    client->conn = std::make_unique<framework::TcpConnection>(loop_.base(), fd);
+    if (!client->conn->valid()) {
+        evutil_closesocket(fd);
+        return;
+    }
+
+    int cfd = client->conn->fd();
+    client->conn->set_callbacks(
+        [this](framework::TcpConnection& c, const uint8_t* data, size_t n) {
+            on_tcp_read(c, data, n);
+        },
+        [this](framework::TcpConnection& c, short events) { on_tcp_event(c, events); });
+    tcp_clients_[cfd] = std::move(client);
+}
+
+void TurnServer::on_tcp_read(framework::TcpConnection& conn, const uint8_t* data, size_t len) {
+    auto it = tcp_clients_.find(conn.fd());
+    if (it == tcp_clients_.end()) return;
+
+    std::vector<std::vector<uint8_t>> messages;
+    it->second->parser.feed(data, len, messages);
+    for (auto& msg : messages) {
+        Message m;
+        try {
+            m = Message::decode(msg);
+        } catch (const std::exception& e) {
+            TURN_LOG_DEBUG("turn", "tcp decode failed: %s", e.what());
+            continue;
+        }
+        handle_stun(m, ClientConn::tcp(it->second->conn.get(), it->second->peer));
     }
 }
 
-void TurnServer::send_to(const sockaddr* to, socklen_t to_len,
-                         const std::vector<uint8_t>& data) {
-    client_sock_.send_to(to, to_len, data.data(), data.size());
+void TurnServer::on_tcp_event(framework::TcpConnection& conn, short events) {
+    if (!(events & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
+
+    auto it = tcp_clients_.find(conn.fd());
+    if (it == tcp_clients_.end()) return;
+
+    std::string client_key = addr_key(it->second->peer);
+    if (allocations_.count(client_key)) remove_allocation(client_key);
+    tcp_clients_.erase(it);  // frees the TcpConnection (closes the fd)
 }
 
-void TurnServer::send_response(const Message& response, const sockaddr* to, socklen_t to_len) {
+void TurnServer::send_response(const Message& response, const ClientConn& conn) {
+    if (conn.kind == ClientConn::Kind::Tcp) {
+        if (conn.tcp_conn) conn.tcp_conn->write(frame_tcp(response.encode()));
+        return;
+    }
     std::vector<uint8_t> packet = response.encode();
-    client_sock_.send_to(to, to_len, packet.data(), packet.size());
+    client_sock_.send_to(reinterpret_cast<const sockaddr*>(&conn.udp_addr), conn.udp_len,
+                         packet.data(), packet.size());
+}
+
+void TurnServer::send_channel_data(const ClientConn& conn, const std::vector<uint8_t>& data) {
+    if (conn.kind != ClientConn::Kind::Udp) return;
+    client_sock_.send_to(reinterpret_cast<const sockaddr*>(&conn.udp_addr), conn.udp_len,
+                         data.data(), data.size());
 }
 
 }  // namespace stun::turn::server
