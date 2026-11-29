@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 
+struct event_base;  // libevent (global namespace)
+
 namespace framework {
 
 class EventLoop {
@@ -37,6 +39,9 @@ public:
 
     // Request the running loop to stop.
     void stop();
+
+    // The underlying libevent base, for bufferevent/evconnlistener users.
+    struct event_base* base();
 
 private:
     struct Impl;

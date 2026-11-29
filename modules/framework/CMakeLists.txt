@@ -3,10 +3,14 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBEVENT REQUIRED IMPORTED_TARGET libevent)
 pkg_check_modules(LIBCRYPTO REQUIRED IMPORTED_TARGET libcrypto)
 
-add_library(framework src/byte_order.cpp src/event_loop.cpp src/udp_socket.cpp src/crypto.cpp)
+add_library(framework src/byte_order.cpp src/event_loop.cpp src/udp_socket.cpp src/crypto.cpp src/tcp.cpp)
 target_include_directories(framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(framework PUBLIC PkgConfig::LIBEVENT PkgConfig::LIBCRYPTO)
 
 add_executable(framework-crypto-test test/crypto_test.cpp)
 target_link_libraries(framework-crypto-test PRIVATE framework)
 add_test(NAME crypto COMMAND framework-crypto-test)
+
+add_executable(framework-tcp-test test/tcp_test.cpp)
+target_link_libraries(framework-tcp-test PRIVATE framework)
+add_test(NAME tcp COMMAND framework-tcp-test)

@@ -154,4 +154,8 @@ void EventLoop::stop() {
     event_base_loopbreak(impl_->base);
 }
 
+struct event_base* EventLoop::base() {
+    return impl_->base;
+}
+
 }  // namespace framework
