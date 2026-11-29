@@ -20,8 +20,8 @@ These are deliberate deferrals for v1, listed so they can be picked up later:
 
 - **Authentication** — long-term credentials are implemented (§6.5). Still
   deferred: `FINGERPRINT`, `MESSAGE-INTEGRITY-SHA256`, and `SASLprep`.
-- **TCP / TLS / DTLS** — UDP relay only. `REQUESTED-TRANSPORT` is validated but
-  only UDP (17) is accepted; anything else gets `442 Unsupported Transport Protocol`.
+- **TCP / TLS / DTLS** — in progress (phased). The stream framing codec (§6.6)
+  is the first phase; the TCP/TLS listener, TCP relay, and DTLS follow.
 - **IPv6** — IPv4 only for v1. The codec layer already handles IPv6; only the
   socket layer and the `INADDR_ANY` bind are IPv4. Keep the door open for a
   dual-stack follow-up.
@@ -242,6 +242,20 @@ Nonce` or `441 Wrong Credentials` as appropriate. Indications (`Send`) are not
 individually authenticated — they are implicitly tied to the authenticated
 allocation's 5-tuple. Deferred: `FINGERPRINT`, `MESSAGE-INTEGRITY-SHA256`,
 `SASLprep`.
+
+### 6.6 Stream transport (TCP/TLS) — phased
+
+TURN over TCP/TLS frames each STUN message with a length field (RFC 8489
+§7.2.2): 2 octets for lengths 256..65535, and 4 octets (first octet `0x00`) for
+lengths `< 256` or `>= 65536`; the receiver disambiguates by the first octet.
+The codec (`stun::frame_tcp` + `stun::StreamParser`) lives in `stun_core`.
+
+Phases:
+1. **Framing codec** (this section) — done.
+2. **TCP transport** — a libevent `bufferevent` connection/listener in
+   `framework`, then a TURN listener that frames + dispatches requests.
+3. **TCP relay** (`REQUESTED-TRANSPORT=6`) — relay over TCP to peers.
+4. **TLS** — `bufferevent_openssl` + a certificate.
 
 ## 7. CLI & configuration
 

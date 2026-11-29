@@ -1,4 +1,5 @@
 #include "stun.h"
+#include "stream_framing.h"
 
 #include <cstdio>
 #include <vector>
@@ -128,6 +129,47 @@ void test_message_integrity() {
                                           stun::message_integrity_key("user", "realm", "wrong")));
 }
 
+void test_stream_framing() {
+    // < 256 octets -> 4-octet prefix (first octet 0x00).
+    std::vector<uint8_t> small(20, 0xab);
+    std::vector<uint8_t> framed = stun::frame_tcp(small);
+    CHECK(framed.size() == 4 + 20);
+    CHECK(framed[0] == 0x00 && framed[1] == 0x00 && framed[2] == 0x00 && framed[3] == 20);
+
+    // 256..65535 -> 2-octet prefix.
+    std::vector<uint8_t> mid(300, 0xcd);
+    framed = stun::frame_tcp(mid);
+    CHECK(framed.size() == 2 + 300);
+    CHECK(framed[0] == 0x01 && framed[1] == 0x2c);  // 300 == 0x012c
+
+    // Byte-by-byte feed round-trips a single message.
+    stun::StreamParser parser;
+    std::vector<std::vector<uint8_t>> out;
+    for (size_t i = 0; i < framed.size(); ++i) parser.feed(&framed[i], 1, out);
+    CHECK(out.size() == 1 && out[0] == mid);
+
+    // Two messages (4-octet then 2-octet) fed in one chunk.
+    std::vector<uint8_t> two = stun::frame_tcp(small);
+    std::vector<uint8_t> second = stun::frame_tcp(mid);
+    two.insert(two.end(), second.begin(), second.end());
+    stun::StreamParser p2;
+    std::vector<std::vector<uint8_t>> out2;
+    p2.feed(two, out2);
+    CHECK(out2.size() == 2);
+    CHECK(out2[0] == small && out2[1] == mid);
+
+    // A truncated large message emits nothing, then completes on the next feed.
+    std::vector<uint8_t> big(70000, 0xee);
+    std::vector<uint8_t> big_frame = stun::frame_tcp(big);  // 4-octet prefix
+    CHECK(big_frame[0] == 0x00);
+    stun::StreamParser p3;
+    std::vector<std::vector<uint8_t>> out3;
+    p3.feed(big_frame.data(), big_frame.size() - 1, out3);
+    CHECK(out3.empty());
+    p3.feed(&big_frame[big_frame.size() - 1], 1, out3);
+    CHECK(out3.size() == 1 && out3[0] == big);
+}
+
 }  // namespace
 
 int main() {
@@ -137,6 +179,7 @@ int main() {
     test_type_encoding();
     test_error_code_roundtrip();
     test_message_integrity();
+    test_stream_framing();
 
     if (failures == 0) {
         std::printf("All core tests passed.\n");
