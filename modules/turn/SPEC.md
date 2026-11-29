@@ -94,13 +94,16 @@ stun/
 │   │   └── server/          # Binding server + CLI
 │   │       ├── inc/stun_server.h  src/{stun_server,main}.cpp
 │   │       ├── test/server_test.cpp  CMakeLists.txt
-│   └── turn/
-│       ├── SPEC.md          # this file
-│       ├── core/            # TURN codecs + allocation state (no sockets)
-│       │   ├── inc/turn.h  src/turn.cpp  test/turn_core_test.cpp  CMakeLists.txt
-│       └── server/          # transport-agnostic (UDP/TCP/TLS) relay + CLI
-│           ├── inc/turn_server.h  src/{turn_server,main}.cpp
-│           ├── test/turn_server_test.cpp  CMakeLists.txt
+│   ├── turn/
+│   │   ├── SPEC.md          # this file
+│   │   ├── core/            # TURN codecs + allocation state (no sockets)
+│   │   │   ├── inc/turn.h  src/turn.cpp  test/turn_core_test.cpp  CMakeLists.txt
+│   │   └── server/          # transport-agnostic (UDP/TCP/TLS) relay + CLI
+│   │       ├── inc/turn_server.h  src/{turn_server,main}.cpp
+│   │       └── test/turn_server_test.cpp  CMakeLists.txt
+│   └── sip/                 # SIP client (Sofia-SIP + oRTP) — modules/sip/SPEC.md
+│       ├── client/          # signalling (Sofia-SIP nua) + CLI
+│       └── media/           # RTP/RTCP (oRTP) — later phase
 ├── scripts/                 # build.sh, run.sh
 ├── thirdparty/              # chrony + syslog-ng log shipping
 ├── turn.lua                 # default TURN config (§7)
@@ -112,7 +115,9 @@ stun/
 helpers, `ERROR-CODE`, `Endpoint`↔`sockaddr`, stream framing); TURN-specific
 methods, attributes and semantics live in `modules/turn/core`. `modules/framework`
 holds the leaf utilities (byte order, event loop, sockets, crypto, TCP/TLS,
-Lua config) shared by everything above it.
+Lua config) shared by everything above it. `modules/sip/` holds the Sofia-SIP
+client (see `modules/sip/SPEC.md`), which will use `stun::client` for NAT
+traversal.
 
 ## 4. STUN core extensions (`modules/stun/core`)
 
