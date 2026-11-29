@@ -43,8 +43,8 @@ Project-wide rules that apply to this and every later module:
 - **Lowest-level shared utilities live in `modules/framework`** (`inc/`, `src/`,
   its own `CMakeLists.txt`). Examples: big-endian `u16`/`u32` encode/decode
   (`framework::put_u16`, `put_u32`, `get_u16`, `get_u32`), and the event loop.
-  The framework may depend only on external libraries (e.g. libevent, OpenSSL),
-  never on project types (`Endpoint`, `Message`, …).
+  The framework may depend only on external libraries (e.g. libevent, OpenSSL,
+  liblua), never on project types (`Endpoint`, `Message`, …).
 - **Event loop via libevent.** Readiness notification, timers, and signals go
   through a thin `framework::EventLoop` wrapper over libevent, which is portable
   across epoll/kqueue/select/Winsock. Servers never call `poll`/`select`/`epoll`
@@ -57,6 +57,9 @@ Project-wide rules that apply to this and every later module:
 - **Crypto via OpenSSL.** Hashing/HMAC/random primitives (`md5`, `hmac_sha1`,
   `random_bytes`) live in `framework` and wrap OpenSSL — never hand-roll crypto.
   STUN-domain keying (`MESSAGE-INTEGRITY` add/verify) lives in `stun_core`.
+- **Configuration via Lua.** Runtime config lives in a Lua file parsed by a
+  generic `framework::LuaConfig` (Lua C API), not scattered env vars; the parser
+  returns a string-keyed variant map and holds no project types.
 - **Logging API.** The shared `logging/` library exposes one
   `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
   for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the
@@ -263,18 +266,72 @@ Phases:
 
 ## 7. CLI & configuration
 
+Configuration is read from a **Lua file** rather than environment variables.
+The CLI takes an optional path to the config file (default `turn.lua`):
+
 ```
-turn-server [listen_port] [relay_address]
+turn-server [config.lua]     # '-' reads the config from stdin; default: turn.lua
 ```
 
-- `listen_port` — client-facing UDP port, default `3478`.
-- `relay_address` — IP advertised in `XOR-RELAYED-ADDRESS`, default `127.0.0.1`.
-- `TURN_REALM` — realm, default `stun`.
-- `TURN_USERNAME` / `TURN_PASSWORD` — long-term credentials (defaults `user`/`secret`).
-- `TURN_TLS_PORT` — TLS (TURNS) port, default `5349` (`0` disables TLS).
-- `TURN_TLS_CERT` / `TURN_TLS_KEY` — PEM paths (unset ⇒ self-signed cert).
-- `STUN_LOG_BACKEND` — logging backend, as today (default `stderr`).
-- Log module name: `"turn"`.
+The file returns a table, e.g. `turn.lua`:
+
+```lua
+return {
+    realm = "stun",
+    username = "user",
+    password = "secret",
+    relay_address = "127.0.0.1",
+    port = 3478,
+    tls_port = 5349,   -- 0 disables TLS
+    tls_cert = "",     -- PEM path ("" = self-signed)
+    tls_key = "",      -- PEM path ("" = self-signed)
+}
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `port` | int | `3478` | client-facing UDP+TCP port |
+| `relay_address` | string | `127.0.0.1` | IP advertised in `XOR-RELAYED-ADDRESS` |
+| `realm` | string | `stun` | long-term-credential realm |
+| `username` | string | `user` | long-term credential |
+| `password` | string | `secret` | long-term credential |
+| `tls_port` | int | `5349` | TLS (TURNS) port; `0` disables |
+| `tls_cert` | string | `""` | PEM certificate path (empty ⇒ self-signed) |
+| `tls_key` | string | `""` | PEM private-key path (empty ⇒ self-signed) |
+
+`STUN_LOG_BACKEND` stays an env var (logging backend); the log module name is
+`"turn"`.
+
+### 7.1 Lua config parsing
+
+The file is parsed with the Lua C API, following the `lua_config.cpp` pattern
+(reference: `iot` repo `apps/src/lua_config.cpp`):
+
+- `luaL_newstate()` + `luaL_openlibs()`, then `luaL_dofile(path)`; the file
+  `return`s a top-level table.
+- Fields are read with `lua_getfield` / `lua_tonumber` / `lua_tolstring` /
+  `lua_toboolean`, normalized into a string-keyed `std::variant`
+  (`long long`, `double`, `std::string`, `bool`).
+- A missing file is non-fatal (defaults apply); a Lua error is logged and the
+  server exits non-zero.
+
+The parser is a generic `framework::LuaConfig` (no project types — it returns a
+`std::map<std::string, Value>`); `turn_server` maps that into its `TurnConfig`.
+
+### 7.2 Piping (stdin/stdout)
+
+Both config and results are pipe-friendly:
+
+- **Config via stdin** — a `-` path reads the Lua config from stdin (a pipe),
+  e.g. `echo 'return { port = 3478 }' | turn-server -`. This parses the buffered
+  stdin with `luaL_loadbuffer` / `luaL_dostring` instead of `luaL_dofile`.
+- **Result via stdout** — the STUN client writes the reflexive (mapped) address
+  to **stdout** as a single `host:port` line, so it can be piped
+  (`stun-client … | …`). **The exit code is the status signal**: `0` means
+  success (stdout carries exactly one `host:port` line); non-zero means failure
+  (stdout is empty, and all diagnostics go to the logger/stderr). A downstream
+  consumer checks the exit status (`$?` / `PIPESTATUS` / `set -o pipefail`),
+  never the stream content.
 
 ## 8. Build & run integration
 
@@ -284,6 +341,8 @@ turn-server [listen_port] [relay_address]
   `ctest` alongside the existing `stun-*` tests.
 - `scripts/run.sh` gains a `turn` mode:
   `podman run --rm -p 3478:3478/udp stun:latest ./build/turn-server`.
+- Dockerfile installs `liblua5.4-dev`; `framework` links Lua via pkg-config
+  (`lua5.4`).
 - README updated with a "TURN" section.
 
 ## 9. TDD plan
