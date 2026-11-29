@@ -4,6 +4,8 @@
 
 #include "log.h"
 
+#include <unistd.h>
+
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -21,11 +23,22 @@ std::string read_stdin() {
 int main(int argc, char** argv) {
     logging::init_from_env();
 
-    std::string config_path = (argc > 1) ? argv[1] : "turn.lua";
-
     framework::LuaConfig cfg;
-    bool ok = (config_path == "-") ? cfg.load_source("stdin", read_stdin())
-                                   : cfg.load_file(config_path);
+    bool ok;
+    if (argc > 1) {
+        std::string path = argv[1];
+        ok = (path == "-") ? cfg.load_source("stdin", read_stdin())
+                           : cfg.load_file(path);
+    } else if (!isatty(STDIN_FILENO)) {
+        // No path and stdin is piped/redirected: read the config from stdin,
+        // unless it is empty (e.g. a detached /dev/null) -> default file.
+        std::string source = read_stdin();
+        ok = (source.find_first_not_of(" \t\n\r") == std::string::npos)
+                 ? cfg.load_file("turn.lua")
+                 : cfg.load_source("stdin", source);
+    } else {
+        ok = cfg.load_file("turn.lua");
+    }
     if (!ok) {
         STUN_LOG_ERROR("turn", "config error: %s", cfg.error().c_str());
         return 1;

@@ -289,7 +289,7 @@ Configuration is read from a **Lua file** rather than environment variables.
 The CLI takes an optional path to the config file (default `turn.lua`):
 
 ```
-turn-server [config.lua]     # '-' reads the config from stdin; default: turn.lua
+turn-server [config.lua]     # '-' or a piped stdin reads the config; default: turn.lua
 ```
 
 The file returns a table, e.g. `turn.lua`:
@@ -342,8 +342,10 @@ The parser is a generic `framework::LuaConfig` (no project types — it returns 
 Both config and results are pipe-friendly:
 
 - **Config via stdin** — a `-` path reads the Lua config from stdin (a pipe),
-  e.g. `echo 'return { port = 3478 }' | turn-server -`. This parses the buffered
-  stdin with `luaL_loadbuffer` / `luaL_dostring` instead of `luaL_dofile`.
+  e.g. `echo 'return { port = 3478 }' | turn-server -`. With no path, a piped
+  stdin is auto-detected with `isatty` and read; a TTY (or an empty/closed
+  stdin, e.g. a detached daemon) falls back to `turn.lua`. Parsing uses
+  `luaL_loadbuffer` / `luaL_dostring` instead of `luaL_dofile`.
 - **Result via stdout** — the STUN client writes the reflexive (mapped) address
   to **stdout** as a single `host:port` line, so it can be piped
   (`stun-client … | …`). **The exit code is the status signal**: `0` means
