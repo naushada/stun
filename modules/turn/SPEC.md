@@ -72,28 +72,47 @@ Project-wide rules that apply to this and every later module:
 
 ## 3. Directory layout
 
-Common utilities live in `modules/framework` (see [Guard rails](#guard-rails));
-the TURN code mirrors the existing `modules/stun/{core,server}` split:
-
 ```
-modules/turn/
-├── SPEC.md              # this file
-├── core/                # TURN message codecs + allocation state (no sockets)
-│   ├── inc/turn.h
-│   ├── src/turn.cpp
-│   ├── test/turn_core_test.cpp
-│   └── CMakeLists.txt           → static lib turn_core (links stun_core)
-└── server/              # UDP relay server + CLI
-    ├── inc/turn_server.h
-    ├── src/turn_server.cpp      → lib turn_server (links turn_core, stun_log)
-    ├── src/main.cpp             → executable turn-server
-    ├── test/turn_server_test.cpp
-    └── CMakeLists.txt
+stun/
+├── logging/                 # leveled logging lib (stun_log)
+│   ├── inc/log.h  src/log.cpp  test/log_test.cpp  CMakeLists.txt
+├── modules/
+│   ├── framework/           # leaf: low-level shared utilities (no project types)
+│   │   ├── inc/             # byte_order, event_loop, udp_socket, crypto,
+│   │   │                    # tcp, tls, lua_config
+│   │   ├── src/             # matching .cpp files
+│   │   ├── test/            # crypto_test, tcp_test, lua_config_test
+│   │   └── CMakeLists.txt
+│   ├── stun/
+│   │   ├── core/            # RFC 8489 message format, net helpers, stream framing
+│   │   │   ├── inc/         # stun.h, net.h, stream_framing.h
+│   │   │   ├── src/         # stun.cpp, net.cpp, stream_framing.cpp
+│   │   │   ├── test/core_test.cpp  CMakeLists.txt
+│   │   ├── client/          # Binding client + CLI
+│   │   │   ├── inc/stun_client.h  src/{stun_client,main}.cpp
+│   │   │   ├── test/client_test.cpp  CMakeLists.txt
+│   │   └── server/          # Binding server + CLI
+│   │       ├── inc/stun_server.h  src/{stun_server,main}.cpp
+│   │       ├── test/server_test.cpp  CMakeLists.txt
+│   └── turn/
+│       ├── SPEC.md          # this file
+│       ├── core/            # TURN codecs + allocation state (no sockets)
+│       │   ├── inc/turn.h  src/turn.cpp  test/turn_core_test.cpp  CMakeLists.txt
+│       └── server/          # transport-agnostic (UDP/TCP/TLS) relay + CLI
+│           ├── inc/turn_server.h  src/{turn_server,main}.cpp
+│           ├── test/turn_server_test.cpp  CMakeLists.txt
+├── scripts/                 # build.sh, run.sh
+├── thirdparty/              # chrony + syslog-ng log shipping
+├── turn.lua                 # default TURN config (§7)
+├── Dockerfile
+└── CMakeLists.txt
 ```
 
-`modules/stun/core` is extended only with generic RFC 8489 machinery that TURN
-needs (method/class helpers and `ERROR-CODE`). TURN-specific methods, attributes
-and semantics live in `modules/turn/core`.
+`modules/stun/core` holds generic RFC 8489 machinery (`Message`, method/class
+helpers, `ERROR-CODE`, `Endpoint`↔`sockaddr`, stream framing); TURN-specific
+methods, attributes and semantics live in `modules/turn/core`. `modules/framework`
+holds the leaf utilities (byte order, event loop, sockets, crypto, TCP/TLS,
+Lua config) shared by everything above it.
 
 ## 4. STUN core extensions (`modules/stun/core`)
 
