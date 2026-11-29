@@ -35,6 +35,9 @@ Message make_unauthorized_response(const Message& request, const std::string& re
                                    const std::string& nonce);
 Message make_stale_nonce_response(const Message& request, const std::string& nonce);
 
+// Data indication with a CONNECTION-ATTEMPT attribute (TCP relay, RFC 8656 §14.20).
+Message make_connection_attempt_indication(const Endpoint& peer);
+
 // A time-limited nonce store (RFC 8489 §9.2).
 class NonceStore {
 public:
@@ -68,6 +71,19 @@ struct TcpClient {
     Endpoint peer;
 };
 
+// A TCP relay: the listening socket at the relayed transport address.
+struct TcpRelay {
+    std::unique_ptr<framework::TcpListener> listener;
+    uint16_t relayed_port = 0;
+};
+
+// An accepted peer connection on a TCP relay.
+struct TcpPeer {
+    std::unique_ptr<framework::TcpConnection> conn;
+    Endpoint peer;
+    std::string client_key;
+};
+
 // --- Relay engine -----------------------------------------------------------
 
 class TurnServer {
@@ -94,16 +110,21 @@ private:
     std::vector<uint8_t> key_;  // MD5(username:realm:password)
     NonceStore nonces_;
     framework::UdpSocket client_sock_;
-    std::unique_ptr<framework::TcpListener> tcp_listener_;
 
     std::map<std::string, Allocation> allocations_;           // client_key -> allocation
-    std::map<std::string, framework::UdpSocket> relay_socks_; // client_key -> relay socket
+    std::map<std::string, framework::UdpSocket> relay_socks_; // client_key -> UDP relay socket
     std::map<int, std::string> relay_fd_to_client_;           // relay fd -> client_key
     std::map<std::string, ClientConn> client_conns_;          // client_key -> client connection
     std::map<std::string, ClientAddr> peer_addrs_;            // addr_key -> peer sockaddr
-    std::map<int, std::unique_ptr<TcpClient>> tcp_clients_;   // tcp fd -> client
 
-    framework::EventLoop loop_;  // declared last so it is destroyed first
+    framework::EventLoop loop_;
+
+    // TCP/bufferevent objects: declared after loop_ so they are destroyed (and
+    // freed from the event base) before it.
+    std::unique_ptr<framework::TcpListener> tcp_listener_;
+    std::map<int, std::unique_ptr<TcpClient>> tcp_clients_;  // tcp fd -> client
+    std::map<std::string, TcpRelay> tcp_relays_;             // client_key -> TCP relay
+    std::map<int, std::unique_ptr<TcpPeer>> tcp_peers_;      // peer fd -> peer state
 
     std::optional<Message> authenticate(const Message& msg);
     void expire_allocations();
@@ -124,6 +145,10 @@ private:
     void on_tcp_accept(evutil_socket_t fd, const sockaddr* addr, socklen_t len);
     void on_tcp_read(framework::TcpConnection& conn, const uint8_t* data, size_t len);
     void on_tcp_event(framework::TcpConnection& conn, short events);
+    void on_relay_accept(const std::string& client_key, evutil_socket_t fd,
+                         const sockaddr* addr, socklen_t len);
+    void on_peer_tcp_read(framework::TcpConnection& conn, const uint8_t* data, size_t len);
+    void on_peer_tcp_event(framework::TcpConnection& conn, short events);
 
     void send_response(const Message& response, const ClientConn& conn);
     void send_channel_data(const ClientConn& conn, const std::vector<uint8_t>& data);

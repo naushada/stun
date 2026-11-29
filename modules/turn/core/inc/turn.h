@@ -29,9 +29,11 @@ constexpr uint16_t kAttrXorPeerAddress     = 0x0012;
 constexpr uint16_t kAttrData               = 0x0013;
 constexpr uint16_t kAttrXorRelayedAddress  = 0x0016;
 constexpr uint16_t kAttrRequestedTransport = 0x0019;
+constexpr uint16_t kAttrConnectionAttempt  = 0x0028;
 
-// Transport protocol number for UDP (RFC 8656 Section 14.19).
+// Transport protocol numbers (RFC 8656 Section 14.19).
 constexpr uint8_t kProtoUdp = 17;
+constexpr uint8_t kProtoTcp = 6;
 
 // Channel number range (RFC 8656 Section 14.1).
 constexpr uint16_t kChannelMin = 0x4000;
@@ -94,6 +96,7 @@ std::string addr_key(const Endpoint& endpoint);
 struct Allocation {
     std::string client_key;   // addr_key of the owning client
     uint16_t relayed_port = 0;
+    uint8_t transport = kProtoUdp;  // relay transport (17=UDP, 6=TCP)
     std::chrono::steady_clock::time_point expires_at{};
 
     std::map<std::string, std::chrono::steady_clock::time_point> permissions;  // ip_key -> expiry

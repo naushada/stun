@@ -80,6 +80,16 @@ Message make_data_indication(const Endpoint& peer, const std::vector<uint8_t>& d
     return indication;
 }
 
+Message make_connection_attempt_indication(const Endpoint& peer) {
+    Message indication;
+    indication.type = make_type(kMethodData, MessageClass::Indication);
+    indication.transaction_id = random_transaction_id();
+    indication.add_attribute(kAttrXorPeerAddress,
+                             encode_xor_mapped_address(peer, indication.transaction_id));
+    indication.add_attribute(kAttrConnectionAttempt, {});
+    return indication;
+}
+
 Message make_unauthorized_response(const Message& request, const std::string& realm,
                                    const std::string& nonce) {
     Message response;
@@ -232,6 +242,16 @@ void TurnServer::remove_allocation(const std::string& client_key) {
         relay_fd_to_client_.erase(sit->second.fd());
         relay_socks_.erase(sit);  // UdpSocket destructor closes the fd
     }
+
+    tcp_relays_.erase(client_key);  // closes the relay listener
+
+    for (auto it = tcp_peers_.begin(); it != tcp_peers_.end();) {
+        if (it->second->client_key == client_key)
+            it = tcp_peers_.erase(it);  // closes the peer connection
+        else
+            ++it;
+    }
+
     allocations_.erase(client_key);
     client_conns_.erase(client_key);
     TURN_LOG_INFO("turn", "removed allocation for %s", client_key.c_str());
@@ -302,7 +322,7 @@ void TurnServer::handle_allocate(const Message& msg, const ClientConn& conn) {
         return;
     }
     auto proto = decode_requested_transport(rt->value);
-    if (!proto.has_value() || *proto != kProtoUdp) {
+    if (!proto.has_value() || (*proto != kProtoUdp && *proto != kProtoTcp)) {
         send_response(make_error_response(msg, ErrorCode{442, "Unsupported Transport Protocol"}),
                       conn);
         return;
@@ -314,35 +334,56 @@ void TurnServer::handle_allocate(const Message& msg, const ClientConn& conn) {
         return;
     }
 
-    framework::UdpSocket relay_sock = create_relay_socket();
-    if (!relay_sock.valid()) {
-        send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), conn);
-        return;
-    }
-
     uint16_t relayed_port = 0;
-    sockaddr_in bound{};
-    socklen_t bound_len = sizeof(bound);
-    if (relay_sock.local_address(reinterpret_cast<sockaddr*>(&bound), &bound_len))
-        relayed_port = ntohs(bound.sin_port);
-
     Allocation alloc;
     alloc.client_key = client_key;
-    alloc.relayed_port = relayed_port;
+    alloc.transport = *proto;
     alloc.expires_at = SteadyClock::now() + std::chrono::seconds(kDefaultAllocationLifetime);
 
-    allocations_[client_key] = alloc;
-    relay_socks_.emplace(client_key, std::move(relay_sock));
-    int relay_fd = relay_socks_.at(client_key).fd();
-    relay_fd_to_client_[relay_fd] = client_key;
-    loop_.add_read(relay_fd, [this](int fd) { handle_peer_data(fd); });
+    if (*proto == kProtoUdp) {
+        framework::UdpSocket relay_sock = create_relay_socket();
+        if (!relay_sock.valid()) {
+            send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), conn);
+            return;
+        }
+
+        sockaddr_in bound{};
+        socklen_t bound_len = sizeof(bound);
+        if (relay_sock.local_address(reinterpret_cast<sockaddr*>(&bound), &bound_len))
+            relayed_port = ntohs(bound.sin_port);
+
+        alloc.relayed_port = relayed_port;
+        allocations_[client_key] = alloc;
+        relay_socks_.emplace(client_key, std::move(relay_sock));
+        int relay_fd = relay_socks_.at(client_key).fd();
+        relay_fd_to_client_[relay_fd] = client_key;
+        loop_.add_read(relay_fd, [this](int fd) { handle_peer_data(fd); });
+    } else {
+        TcpRelay relay;
+        relay.listener = std::make_unique<framework::TcpListener>(loop_.base(), 0);
+        if (!relay.listener->valid()) {
+            send_response(make_error_response(msg, ErrorCode{500, "Server Error"}), conn);
+            return;
+        }
+        relay.relayed_port = relay.listener->port();
+        relayed_port = relay.relayed_port;
+
+        alloc.relayed_port = relayed_port;
+        allocations_[client_key] = alloc;
+        relay.listener->set_accept_callback(
+            [this, client_key](evutil_socket_t fd, const sockaddr* addr, socklen_t len) {
+                on_relay_accept(client_key, fd, addr, len);
+            });
+        tcp_relays_.emplace(client_key, std::move(relay));
+    }
 
     client_conns_[client_key] = conn;
 
     Endpoint relayed{relay_address_, relayed_port, kFamilyIPv4};
     send_response(make_allocate_response(msg, relayed, conn.peer, kDefaultAllocationLifetime),
                   conn);
-    TURN_LOG_INFO("turn", "allocated relay %s:%u for %s", relay_address_.c_str(),
+    TURN_LOG_INFO("turn", "allocated %s relay %s:%u for %s",
+                  (*proto == kProtoTcp) ? "tcp" : "udp", relay_address_.c_str(),
                   static_cast<unsigned>(relayed_port), client_key.c_str());
 }
 
@@ -458,6 +499,19 @@ void TurnServer::handle_send_indication(const Message& msg, const std::string& c
 
     auto now = SteadyClock::now();
     if (!ait->second.permitted(peer, now)) return;  // drop
+
+    if (ait->second.transport == kProtoTcp) {
+        // Stream relay: write to the peer's TCP connection.
+        for (const auto& [pfd, tp] : tcp_peers_) {
+            if (tp->client_key == client_key && tp->peer.address == peer.address) {
+                tp->conn->write(data->value.data(), data->value.size());
+                ait->second.add_permission(peer, now,
+                                           std::chrono::seconds(kDefaultPermissionLifetime));
+                break;
+            }
+        }
+        return;
+    }
 
     sockaddr_storage sa;
     socklen_t sa_len = 0;
@@ -592,6 +646,58 @@ void TurnServer::on_tcp_event(framework::TcpConnection& conn, short events) {
     std::string client_key = addr_key(it->second->peer);
     if (allocations_.count(client_key)) remove_allocation(client_key);
     tcp_clients_.erase(it);  // frees the TcpConnection (closes the fd)
+}
+
+void TurnServer::on_relay_accept(const std::string& client_key, evutil_socket_t fd,
+                                 const sockaddr* addr, socklen_t len) {
+    Endpoint peer_ep = stun::endpoint_from_sockaddr(addr);
+
+    // Drop connections from peers that lack a permission (or a live allocation).
+    auto ait = allocations_.find(client_key);
+    if (ait == allocations_.end() || !ait->second.permitted(peer_ep, SteadyClock::now())) {
+        evutil_closesocket(fd);
+        return;
+    }
+
+    auto peer = std::make_unique<TcpPeer>();
+    peer->peer = peer_ep;
+    peer->client_key = client_key;
+    peer->conn = std::make_unique<framework::TcpConnection>(loop_.base(), fd);
+    if (!peer->conn->valid()) {
+        evutil_closesocket(fd);
+        return;
+    }
+
+    int pfd = peer->conn->fd();
+    peer->conn->set_callbacks(
+        [this](framework::TcpConnection& c, const uint8_t* data, size_t n) {
+            on_peer_tcp_read(c, data, n);
+        },
+        [this](framework::TcpConnection& c, short events) { on_peer_tcp_event(c, events); });
+    tcp_peers_[pfd] = std::move(peer);
+
+    auto cit = client_conns_.find(client_key);
+    if (cit != client_conns_.end())
+        send_response(make_connection_attempt_indication(peer_ep), cit->second);
+}
+
+void TurnServer::on_peer_tcp_read(framework::TcpConnection& conn, const uint8_t* data,
+                                  size_t len) {
+    auto it = tcp_peers_.find(conn.fd());
+    if (it == tcp_peers_.end()) return;
+
+    const std::string& client_key = it->second->client_key;
+    Endpoint peer_ep = it->second->peer;
+
+    auto cit = client_conns_.find(client_key);
+    if (cit == client_conns_.end()) return;
+    Message ind = make_data_indication(peer_ep, std::vector<uint8_t>(data, data + len));
+    send_response(ind, cit->second);
+}
+
+void TurnServer::on_peer_tcp_event(framework::TcpConnection& conn, short events) {
+    if (!(events & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
+    tcp_peers_.erase(conn.fd());  // closes the peer connection
 }
 
 void TurnServer::send_response(const Message& response, const ClientConn& conn) {

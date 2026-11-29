@@ -254,7 +254,10 @@ Phases:
 1. **Framing codec** — done.
 2. **TCP transport** — done: `framework` `TcpConnection`/`TcpListener`, plus a
    TURN TCP listener on the same port that frames + dispatches requests.
-3. **TCP relay** (`REQUESTED-TRANSPORT=6`) — relay over TCP to peers.
+3. **TCP relay** (`REQUESTED-TRANSPORT=6`) — done: a per-allocation TCP relay
+   listener; peers connect, the client is notified with `CONNECTION-ATTEMPT`,
+   and data streams both ways. Deferred: multiple peer connections and the
+   `CONNECTION-ID` attribute (single peer per allocation for now).
 4. **TLS** — `bufferevent_openssl` + a certificate.
 
 ## 7. CLI & configuration

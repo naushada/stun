@@ -181,6 +181,22 @@ void test_nonce_store() {
     CHECK(!store.validate(n, now + std::chrono::seconds(301)));
 }
 
+void test_connection_attempt_indication() {
+    stun::Endpoint peer{"203.0.113.9", 40000};
+    stun::Message ind = stun::turn::server::make_connection_attempt_indication(peer);
+
+    CHECK(ind.type == stun::make_type(stun::turn::kMethodData, stun::MessageClass::Indication));
+    const stun::Attribute* xp = ind.find(stun::turn::kAttrXorPeerAddress);
+    CHECK(xp != nullptr);
+    if (xp) {
+        stun::Endpoint e = stun::decode_mapped_address(xp->value, ind.transaction_id, true);
+        CHECK(e.address == "203.0.113.9");
+        CHECK(e.port == 40000);
+    }
+    const stun::Attribute* ca = ind.find(stun::turn::kAttrConnectionAttempt);
+    CHECK(ca != nullptr && ca->value.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -193,6 +209,7 @@ int main() {
     test_unauthorized_response();
     test_stale_nonce_response();
     test_nonce_store();
+    test_connection_attempt_indication();
 
     if (failures == 0) {
         std::printf("All turn server tests passed.\n");
