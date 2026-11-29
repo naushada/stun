@@ -1,0 +1,61 @@
+#include "sip_client.h"
+
+#include "lua_config.h"
+
+#include "log.h"
+
+#include <unistd.h>
+
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <utility>
+
+namespace {
+
+std::string read_stdin() {
+    return std::string(std::istreambuf_iterator<char>(std::cin),
+                       std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    logging::init_from_env();
+
+    framework::LuaConfig cfg;
+    bool ok;
+    if (argc > 1) {
+        std::string path = argv[1];
+        ok = (path == "-") ? cfg.load_source("stdin", read_stdin())
+                           : cfg.load_file(path);
+    } else if (!isatty(STDIN_FILENO)) {
+        std::string source = read_stdin();
+        ok = (source.find_first_not_of(" \t\n\r") == std::string::npos)
+                 ? cfg.load_file("sip.lua")
+                 : cfg.load_source("stdin", source);
+    } else {
+        ok = cfg.load_file("sip.lua");
+    }
+    if (!ok) {
+        STUN_LOG_ERROR("sip", "config error: %s", cfg.error().c_str());
+        return 1;
+    }
+
+    sip::client::Config config;
+    config.from = cfg.string("from").value_or("");
+    config.registrar = cfg.string("registrar").value_or("");
+    config.contact = cfg.string("contact").value_or("");
+
+    if (config.from.empty() || config.registrar.empty()) {
+        STUN_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
+        return 1;
+    }
+
+    sip::client::SipClient client(std::move(config));
+    if (!client.valid()) {
+        STUN_LOG_ERROR("sip", "failed to create SIP UA");
+        return 1;
+    }
+    return client.run() ? 0 : 1;
+}
