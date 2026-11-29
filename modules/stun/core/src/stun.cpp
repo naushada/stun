@@ -1,6 +1,7 @@
 #include "stun.h"
 
 #include "byte_order.h"
+#include "crypto.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -192,6 +193,49 @@ TransactionId random_transaction_id() {
     std::uniform_int_distribution<int> dis(0, 255);
     for (auto& b : id) b = static_cast<uint8_t>(dis(gen));
     return id;
+}
+
+std::vector<uint8_t> message_integrity_key(const std::string& username,
+                                           const std::string& realm,
+                                           const std::string& password) {
+    return framework::md5(username + ":" + realm + ":" + password);
+}
+
+void add_message_integrity(Message& msg, const std::vector<uint8_t>& key) {
+    // Drop any existing MESSAGE-INTEGRITY so it can be recomputed cleanly.
+    msg.attributes.erase(
+        std::remove_if(msg.attributes.begin(), msg.attributes.end(),
+                       [](const Attribute& a) { return a.type == kAttrMessageIntegrity; }),
+        msg.attributes.end());
+
+    // HMAC input = message bytes + the MESSAGE-INTEGRITY attribute header
+    // (type 0x0008, length 20); the 20-byte value itself is excluded.
+    std::vector<uint8_t> input = msg.encode();
+    input.push_back(0x00);
+    input.push_back(0x08);
+    input.push_back(0x00);
+    input.push_back(0x14);
+
+    msg.add_attribute(kAttrMessageIntegrity, framework::hmac_sha1(key, input));
+}
+
+bool verify_message_integrity(const Message& msg, const std::vector<uint8_t>& key) {
+    const Attribute* mi = msg.find(kAttrMessageIntegrity);
+    if (mi == nullptr || mi->value.size() != 20) return false;
+
+    Message copy = msg;
+    copy.attributes.erase(
+        std::remove_if(copy.attributes.begin(), copy.attributes.end(),
+                       [](const Attribute& a) { return a.type == kAttrMessageIntegrity; }),
+        copy.attributes.end());
+
+    std::vector<uint8_t> input = copy.encode();
+    input.push_back(0x00);
+    input.push_back(0x08);
+    input.push_back(0x00);
+    input.push_back(0x14);
+
+    return framework::hmac_sha1(key, input) == mi->value;
 }
 
 }  // namespace stun

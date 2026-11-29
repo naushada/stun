@@ -18,9 +18,8 @@ channel bindings.
 
 These are deliberate deferrals for v1, listed so they can be picked up later:
 
-- **Authentication** — no long-term credentials, `USERNAME`/`REALM`/`NONCE`,
-  `MESSAGE-INTEGRITY`, or `FINGERPRINT`. v1 is an unauthenticated relay, like the
-  current STUN server. (RFC 8656 requires credential support; it is a follow-up.)
+- **Authentication** — long-term credentials are implemented (§6.5). Still
+  deferred: `FINGERPRINT`, `MESSAGE-INTEGRITY-SHA256`, and `SASLprep`.
 - **TCP / TLS / DTLS** — UDP relay only. `REQUESTED-TRANSPORT` is validated but
   only UDP (17) is accepted; anything else gets `442 Unsupported Transport Protocol`.
 - **IPv6** — IPv4 only for v1. The codec layer already handles IPv6; only the
@@ -44,8 +43,8 @@ Project-wide rules that apply to this and every later module:
 - **Lowest-level shared utilities live in `modules/framework`** (`inc/`, `src/`,
   its own `CMakeLists.txt`). Examples: big-endian `u16`/`u32` encode/decode
   (`framework::put_u16`, `put_u32`, `get_u16`, `get_u32`), and the event loop.
-  The framework may depend only on external libraries (e.g. libevent), never on
-  project types (`Endpoint`, `Message`, …).
+  The framework may depend only on external libraries (e.g. libevent, OpenSSL),
+  never on project types (`Endpoint`, `Message`, …).
 - **Event loop via libevent.** Readiness notification, timers, and signals go
   through a thin `framework::EventLoop` wrapper over libevent, which is portable
   across epoll/kqueue/select/Winsock. Servers never call `poll`/`select`/`epoll`
@@ -55,6 +54,9 @@ Project-wide rules that apply to this and every later module:
   `evutil_*` shims). No module calls `socket`/`sendto`/`recvfrom`/`close` directly.
   Name resolution (`getaddrinfo`) is a deliberate, thin exception. `bufferevent_*`
   is reserved for the deferred TCP/TLS transports (it is stream-only, not UDP).
+- **Crypto via OpenSSL.** Hashing/HMAC/random primitives (`md5`, `hmac_sha1`,
+  `random_bytes`) live in `framework` and wrap OpenSSL — never hand-roll crypto.
+  STUN-domain keying (`MESSAGE-INTEGRITY` add/verify) lives in `stun_core`.
 - **Logging API.** The shared `logging/` library exposes one
   `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
   for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the
@@ -225,8 +227,21 @@ Demultiplex on the client socket by the first byte's top two bits:
 
 Error responses echo the request's transaction id and class
 (`MessageClass::ErrorResponse`) and carry an `ERROR-CODE`. Codes used: `400`,
-`437`, `442`, `500` (internal relay-socket failure). Build via a pure
-`make_error_response(request, ErrorCode)` for testability.
+`401` (Unauthorized), `437`, `438` (Stale Nonce), `441` (Wrong Credentials),
+`442`, `500` (internal relay-socket failure). Built via pure
+`make_error_response` / `make_unauthorized_response` / `make_stale_nonce_response`.
+
+### 6.5 Authentication
+
+Requests use STUN long-term credentials (RFC 8489 §9.2): a client sends an
+unauthenticated request, receives `401 Unauthorized` carrying `REALM` + `NONCE`,
+then retries with `USERNAME` + `REALM` + `NONCE` + `MESSAGE-INTEGRITY`
+(HMAC-SHA1). The server validates the nonce (expiry-tracked `NonceStore`) and the
+HMAC against `key = MD5(username ":" realm ":" password)`, replying `438 Stale
+Nonce` or `441 Wrong Credentials` as appropriate. Indications (`Send`) are not
+individually authenticated — they are implicitly tied to the authenticated
+allocation's 5-tuple. Deferred: `FINGERPRINT`, `MESSAGE-INTEGRITY-SHA256`,
+`SASLprep`.
 
 ## 7. CLI & configuration
 
@@ -236,6 +251,8 @@ turn-server [listen_port] [relay_address]
 
 - `listen_port` — client-facing UDP port, default `3478`.
 - `relay_address` — IP advertised in `XOR-RELAYED-ADDRESS`, default `127.0.0.1`.
+- `TURN_REALM` — realm, default `stun`.
+- `TURN_USERNAME` / `TURN_PASSWORD` — long-term credentials (defaults `user`/`secret`).
 - `STUN_LOG_BACKEND` — logging backend, as today (default `stderr`).
 - Log module name: `"turn"`.
 

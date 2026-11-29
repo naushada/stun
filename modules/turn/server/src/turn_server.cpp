@@ -1,5 +1,6 @@
 #include "turn_server.h"
 
+#include "crypto.h"
 #include "net.h"
 
 #include "log.h"
@@ -79,10 +80,59 @@ Message make_data_indication(const Endpoint& peer, const std::vector<uint8_t>& d
     return indication;
 }
 
+Message make_unauthorized_response(const Message& request, const std::string& realm,
+                                   const std::string& nonce) {
+    Message response;
+    response.type = make_type(method_of(request.type), MessageClass::ErrorResponse);
+    response.transaction_id = request.transaction_id;
+    response.add_attribute(kAttrErrorCode, encode_error_code(ErrorCode{401, "Unauthorized"}));
+    response.add_attribute(kAttrRealm, std::vector<uint8_t>(realm.begin(), realm.end()));
+    response.add_attribute(kAttrNonce, std::vector<uint8_t>(nonce.begin(), nonce.end()));
+    return response;
+}
+
+Message make_stale_nonce_response(const Message& request, const std::string& nonce) {
+    Message response;
+    response.type = make_type(method_of(request.type), MessageClass::ErrorResponse);
+    response.transaction_id = request.transaction_id;
+    response.add_attribute(kAttrErrorCode, encode_error_code(ErrorCode{438, "Stale Nonce"}));
+    response.add_attribute(kAttrNonce, std::vector<uint8_t>(nonce.begin(), nonce.end()));
+    return response;
+}
+
+NonceStore::NonceStore(std::chrono::seconds lifetime) : lifetime_(lifetime) {}
+
+std::string NonceStore::issue(std::chrono::steady_clock::time_point now) {
+    std::string nonce = framework::hex_encode(framework::random_bytes(12));
+    nonces_[nonce] = now + lifetime_;
+    return nonce;
+}
+
+bool NonceStore::validate(const std::string& nonce, std::chrono::steady_clock::time_point now) {
+    prune(now);
+    auto it = nonces_.find(nonce);
+    return it != nonces_.end() && it->second > now;
+}
+
+void NonceStore::prune(std::chrono::steady_clock::time_point now) {
+    for (auto it = nonces_.begin(); it != nonces_.end();) {
+        if (it->second <= now)
+            it = nonces_.erase(it);
+        else
+            ++it;
+    }
+}
+
 // --- TurnServer -------------------------------------------------------------
 
-TurnServer::TurnServer(std::string relay_address, uint16_t port)
-    : relay_address_(std::move(relay_address)), port_(port) {}
+TurnServer::TurnServer(std::string relay_address, uint16_t port, std::string realm,
+                       std::string username, std::string password)
+    : relay_address_(std::move(relay_address)),
+      port_(port),
+      realm_(std::move(realm)),
+      username_(std::move(username)) {
+    key_ = message_integrity_key(username_, realm_, password);
+}
 
 int TurnServer::run() {
     if (!client_sock_.open(AF_INET)) {
@@ -102,6 +152,26 @@ int TurnServer::run() {
 
     loop_.run();
     return 0;
+}
+
+std::optional<Message> TurnServer::authenticate(const Message& msg) {
+    auto now = SteadyClock::now();
+
+    const Attribute* user = msg.find(kAttrUsername);
+    const Attribute* mi = msg.find(kAttrMessageIntegrity);
+    if (user == nullptr || mi == nullptr)
+        return make_unauthorized_response(msg, realm_, nonces_.issue(now));
+
+    const Attribute* nonce_attr = msg.find(kAttrNonce);
+    if (nonce_attr == nullptr ||
+        !nonces_.validate(std::string(nonce_attr->value.begin(), nonce_attr->value.end()), now))
+        return make_stale_nonce_response(msg, nonces_.issue(now));
+
+    std::string username(user->value.begin(), user->value.end());
+    if (username != username_ || !verify_message_integrity(msg, key_))
+        return make_error_response(msg, ErrorCode{441, "Wrong Credentials"});
+
+    return std::nullopt;
 }
 
 void TurnServer::handle_client_readable() {
@@ -176,6 +246,12 @@ void TurnServer::handle_stun(const Message& msg, const sockaddr* from, socklen_t
     }
 
     if (cls != MessageClass::Request) return;  // ignore responses and unknown classes
+
+    // Requests must authenticate with long-term credentials.
+    if (auto challenge = authenticate(msg)) {
+        send_response(*challenge, from, from_len);
+        return;
+    }
 
     switch (method) {
     case kMethodAllocate:

@@ -10,8 +10,10 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <chrono>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,12 +41,38 @@ Message make_channel_bind_response(const Message& request, uint16_t channel);
 // Data indication to a client: XOR-PEER-ADDRESS + DATA (fresh transaction id).
 Message make_data_indication(const Endpoint& peer, const std::vector<uint8_t>& data);
 
+// 401 Unauthorized challenge carrying REALM + NONCE.
+Message make_unauthorized_response(const Message& request, const std::string& realm,
+                                   const std::string& nonce);
+
+// 438 Stale Nonce carrying a fresh NONCE.
+Message make_stale_nonce_response(const Message& request, const std::string& nonce);
+
+// A time-limited nonce store (RFC 8489 §9.2).
+class NonceStore {
+public:
+    explicit NonceStore(std::chrono::seconds lifetime = std::chrono::seconds(3600));
+
+    // Issue a fresh random nonce and remember it.
+    std::string issue(std::chrono::steady_clock::time_point now);
+
+    // True if `nonce` was issued and is still valid as of `now`; prunes expired.
+    bool validate(const std::string& nonce, std::chrono::steady_clock::time_point now);
+
+    void prune(std::chrono::steady_clock::time_point now);
+
+private:
+    std::chrono::seconds lifetime_;
+    std::map<std::string, std::chrono::steady_clock::time_point> nonces_;
+};
+
 // --- UDP relay engine -------------------------------------------------------
 
 class TurnServer {
 public:
     // `relay_address` is the IP advertised in XOR-RELAYED-ADDRESS.
-    TurnServer(std::string relay_address, uint16_t port);
+    TurnServer(std::string relay_address, uint16_t port, std::string realm,
+               std::string username, std::string password);
     ~TurnServer() = default;
     TurnServer(const TurnServer&) = delete;
     TurnServer& operator=(const TurnServer&) = delete;
@@ -60,6 +88,10 @@ private:
 
     std::string relay_address_;
     uint16_t port_;
+    std::string realm_;
+    std::string username_;
+    std::vector<uint8_t> key_;  // MD5(username:realm:password)
+    NonceStore nonces_;
     framework::UdpSocket client_sock_;
 
     std::map<std::string, Allocation> allocations_;           // client_key -> allocation
@@ -69,6 +101,9 @@ private:
     std::map<std::string, ClientAddr> peer_addrs_;            // addr_key -> peer sockaddr
 
     framework::EventLoop loop_;  // declared last so it is destroyed first
+
+    // Returns an error response to send, or std::nullopt if authenticated.
+    std::optional<Message> authenticate(const Message& msg);
 
     void expire_allocations();
     void remove_allocation(const std::string& client_key);

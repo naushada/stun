@@ -102,6 +102,32 @@ void test_error_code_roundtrip() {
     CHECK(out2.reason == "Allocation Mismatch");
 }
 
+void test_message_integrity() {
+    std::vector<uint8_t> key = stun::message_integrity_key("user", "realm", "pass");
+    CHECK(key.size() == 16);
+
+    stun::Message msg;
+    msg.type = stun::make_type(0x003, stun::MessageClass::Request);  // Allocate
+    msg.transaction_id = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    msg.add_attribute(stun::kAttrUsername, {'u', 's', 'e', 'r'});
+
+    stun::add_message_integrity(msg, key);
+    CHECK(msg.find(stun::kAttrMessageIntegrity) != nullptr);
+    CHECK(stun::verify_message_integrity(msg, key));
+
+    // Tampering with any covered attribute must break the integrity check.
+    msg.attributes[0].value[0] ^= 0xff;
+    CHECK(!stun::verify_message_integrity(msg, key));
+
+    // A different key must not verify.
+    stun::Message m2;
+    m2.type = stun::make_type(0x003, stun::MessageClass::Request);
+    m2.transaction_id = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    stun::add_message_integrity(m2, key);
+    CHECK(!stun::verify_message_integrity(m2,
+                                          stun::message_integrity_key("user", "realm", "wrong")));
+}
+
 }  // namespace
 
 int main() {
@@ -110,6 +136,7 @@ int main() {
     test_xor_mapped_ipv6();
     test_type_encoding();
     test_error_code_roundtrip();
+    test_message_integrity();
 
     if (failures == 0) {
         std::printf("All core tests passed.\n");

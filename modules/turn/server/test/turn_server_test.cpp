@@ -1,6 +1,8 @@
 #include "turn_server.h"
 
+#include <chrono>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -132,6 +134,53 @@ void test_data_indication() {
     CHECK(d != nullptr && d->value == data);
 }
 
+void test_unauthorized_response() {
+    stun::Message req = make_request(stun::turn::kMethodAllocate);
+    stun::Message resp = stun::turn::server::make_unauthorized_response(req, "realm", "nonce123");
+
+    CHECK(resp.type == stun::make_type(stun::turn::kMethodAllocate,
+                                       stun::MessageClass::ErrorResponse));
+    const stun::Attribute* err = resp.find(stun::kAttrErrorCode);
+    CHECK(err != nullptr);
+    if (err) CHECK(stun::decode_error_code(err->value).code == 401);
+
+    const stun::Attribute* realm = resp.find(stun::kAttrRealm);
+    CHECK(realm != nullptr &&
+          std::string(realm->value.begin(), realm->value.end()) == "realm");
+    const stun::Attribute* nonce = resp.find(stun::kAttrNonce);
+    CHECK(nonce != nullptr &&
+          std::string(nonce->value.begin(), nonce->value.end()) == "nonce123");
+}
+
+void test_stale_nonce_response() {
+    stun::Message req = make_request(stun::turn::kMethodAllocate);
+    stun::Message resp = stun::turn::server::make_stale_nonce_response(req, "n2");
+
+    CHECK(resp.type == stun::make_type(stun::turn::kMethodAllocate,
+                                       stun::MessageClass::ErrorResponse));
+    const stun::Attribute* err = resp.find(stun::kAttrErrorCode);
+    CHECK(err != nullptr);
+    if (err) CHECK(stun::decode_error_code(err->value).code == 438);
+
+    const stun::Attribute* nonce = resp.find(stun::kAttrNonce);
+    CHECK(nonce != nullptr &&
+          std::string(nonce->value.begin(), nonce->value.end()) == "n2");
+}
+
+void test_nonce_store() {
+    using clock = std::chrono::steady_clock;
+    auto now = clock::now();
+    stun::turn::server::NonceStore store(std::chrono::seconds(300));
+
+    std::string n = store.issue(now);
+    CHECK(!n.empty());
+    CHECK(store.validate(n, now));
+    CHECK(!store.validate("unknown", now));
+
+    // Expired nonce is rejected.
+    CHECK(!store.validate(n, now + std::chrono::seconds(301)));
+}
+
 }  // namespace
 
 int main() {
@@ -141,6 +190,9 @@ int main() {
     test_create_permission_response();
     test_channel_bind_response();
     test_data_indication();
+    test_unauthorized_response();
+    test_stale_nonce_response();
+    test_nonce_store();
 
     if (failures == 0) {
         std::printf("All turn server tests passed.\n");

@@ -49,7 +49,11 @@ constexpr MessageClass class_of(uint16_t type) {
 
 // Attribute types (RFC 8489 Sections 14 and 18).
 constexpr uint16_t kAttrMappedAddress    = 0x0001;
+constexpr uint16_t kAttrUsername         = 0x0006;
+constexpr uint16_t kAttrMessageIntegrity = 0x0008;
 constexpr uint16_t kAttrErrorCode        = 0x0009;
+constexpr uint16_t kAttrRealm            = 0x0014;
+constexpr uint16_t kAttrNonce            = 0x0015;
 constexpr uint16_t kAttrXorMappedAddress = 0x0020;
 
 // Address families (RFC 8489 Section 14.1).
@@ -119,5 +123,16 @@ ErrorCode decode_error_code(const std::vector<uint8_t>& value);
 
 // A fresh random 96-bit transaction id.
 TransactionId random_transaction_id();
+
+// Long-term-credential key (RFC 8489 §9.2.1): MD5(username ":" realm ":" password).
+std::vector<uint8_t> message_integrity_key(const std::string& username,
+                                           const std::string& realm,
+                                           const std::string& password);
+
+// Compute and attach a MESSAGE-INTEGRITY attribute (HMAC-SHA1) to `msg`.
+void add_message_integrity(Message& msg, const std::vector<uint8_t>& key);
+
+// Verify `msg`'s MESSAGE-INTEGRITY attribute against `key`.
+bool verify_message_integrity(const Message& msg, const std::vector<uint8_t>& key);
 
 }  // namespace stun
