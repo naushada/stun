@@ -5,7 +5,9 @@
 #include <sofia-sip/sip.h>
 #include <sofia-sip/sip_tag.h>
 #include <sofia-sip/su.h>
+#include <sofia-sip/su_alloc.h>
 #include <sofia-sip/su_wait.h>
+#include <sofia-sip/url.h>
 
 #include <utility>
 
@@ -13,6 +15,8 @@ namespace sip::client {
 
 struct SipClientImpl {
     Config config;
+    su_home_t home[1];
+    url_t* url = nullptr;
     su_root_t* root = nullptr;
     nua_t* nua = nullptr;
     nua_handle_t* handle = nullptr;
@@ -26,7 +30,7 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
               nua_magic_t* magic, nua_handle_t* /*nh*/, nua_hmagic_t* /*hmagic*/,
               sip_t const* /*sip*/, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
-    if (event == nua_i_register) {
+    if (event == nua_r_register) {
         impl->status = status;
         impl->done = true;
         su_root_break(impl->root);
@@ -39,10 +43,24 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
 
 SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
     impl_->config = std::move(config);
+    su_home_init(impl_->home);
     impl_->root = su_root_create(nullptr);
     if (!impl_->root) return;
-    impl_->nua = nua_create(impl_->root, callback,
-                            reinterpret_cast<nua_magic_t*>(impl_.get()), TAG_NULL());
+
+    // Bind the UA to a concrete local URL (avoids wildcard *:5060 and the
+    // automatic outbound/NAT detection that comes with it).
+    if (!impl_->config.local_url.empty())
+        impl_->url = url_make(impl_->home, impl_->config.local_url.c_str());
+
+    if (impl_->url)
+        impl_->nua = nua_create(impl_->root, callback,
+                                reinterpret_cast<nua_magic_t*>(impl_.get()),
+                                NUTAG_URL(impl_->url),
+                                NUTAG_OUTBOUND("no_validate"), TAG_NULL());
+    else
+        impl_->nua = nua_create(impl_->root, callback,
+                                reinterpret_cast<nua_magic_t*>(impl_.get()),
+                                NUTAG_OUTBOUND("no_validate"), TAG_NULL());
 }
 
 SipClient::~SipClient() {
@@ -60,6 +78,7 @@ SipClient::~SipClient() {
         su_root_destroy(impl_->root);
         impl_->root = nullptr;
     }
+    su_home_deinit(impl_->home);
 }
 
 bool SipClient::valid() const {

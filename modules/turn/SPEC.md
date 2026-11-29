@@ -60,6 +60,12 @@ Project-wide rules that apply to this and every later module:
 - **Configuration via Lua.** Runtime config lives in a Lua file parsed by a
   generic `framework::LuaConfig` (Lua C API), not scattered env vars; the parser
   returns a string-keyed variant map and holds no project types.
+- **C-library resources via `std::unique_ptr` + custom deleter.** When wrapping a
+  C library resource that has its own free/close function (Lua `lua_State`,
+  Sofia-SIP `nua_t`/`su_root_t`/`su_home_t`, OpenSSL `SSL_CTX`, …), use
+  `std::unique_ptr<T, Deleter>` whose deleter calls that function — never a raw
+  pointer with hand-rolled cleanup. This keeps the resource RAII and
+  exception-safe.
 - **Logging API.** The shared `logging/` library exposes one
   `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
   for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the

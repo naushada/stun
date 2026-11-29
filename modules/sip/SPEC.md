@@ -49,6 +49,13 @@ modules/sip/
 The `sip_client` lib wraps this in a small, testable C++ API (no raw `nua` in
 `main.cpp`), consistent with the thin-main rule.
 
+Transport notes:
+- A concrete `NUTAG_URL` binds a non-default local port (avoids `*:5060`).
+- `NUTAG_OUTBOUND("no_validate")` disables Sofia-SIP's automatic RFC 5626
+  outbound/OPTIONS address validation (a Phase-2 NAT concern).
+- The REGISTER response arrives as `nua_r_register` (not `nua_i_register`,
+  which is an incoming REGISTER).
+
 ## 5. oRTP (media)
 
 - Library: `libortp-dev` (pkg-config `ortp`), header `<ortp/ortp.h>`.
@@ -87,7 +94,7 @@ return {
 
 ## 8. Phases
 
-1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar.
+1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
 2. **STUN integration** — reflexive address in `Contact`/`Via`.
 3. **Call signalling** — INVITE/ACK/BYE + SDP.
 4. **Media (oRTP)** — RTP/RTCP, relayed over TURN for symmetric NAT.

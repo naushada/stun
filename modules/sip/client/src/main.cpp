@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
     config.from = cfg.string("from").value_or("");
     config.registrar = cfg.string("registrar").value_or("");
     config.contact = cfg.string("contact").value_or("");
+    config.local_url = cfg.string("local_url").value_or("");
 
     if (config.from.empty() || config.registrar.empty()) {
         STUN_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
