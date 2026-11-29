@@ -1,6 +1,9 @@
 #include "tcp.h"
 
 #include <event2/buffer.h>
+#include <event2/bufferevent_ssl.h>
+
+#include <openssl/ssl.h>
 
 #include <arpa/inet.h>
 
@@ -27,6 +30,21 @@ void TcpConnection::event_trampoline(struct bufferevent*, short events, void* ct
 
 TcpConnection::TcpConnection(struct event_base* base, evutil_socket_t fd) {
     bev_ = bufferevent_socket_new(base, fd, BEV_OPT_CLOSE_ON_FREE);
+    init();
+}
+
+TcpConnection::TcpConnection(struct event_base* base, SSL_CTX* ssl_ctx, evutil_socket_t fd) {
+    SSL* ssl = SSL_new(ssl_ctx);
+    if (!ssl) return;  // caller owns and closes fd on failure
+    SSL_set_fd(ssl, fd);
+    SSL_set_accept_state(ssl);
+    bev_ = bufferevent_openssl_socket_new(base, fd, ssl, BUFFEREVENT_SSL_ACCEPTING,
+                                          BEV_OPT_CLOSE_ON_FREE);
+    if (!bev_) SSL_free(ssl);  // caller owns and closes fd on failure
+    init();
+}
+
+void TcpConnection::init() {
     if (bev_) {
         bufferevent_setcb(bev_, read_trampoline, nullptr, event_trampoline, this);
         bufferevent_enable(bev_, EV_READ);

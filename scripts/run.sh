@@ -12,7 +12,7 @@ case "$mode" in
     exec podman run --rm -p 3478:3478/udp stun:latest ./build/stun-server "${@:2}"
     ;;
   turn)
-    exec podman run --rm -p 3478:3478/udp -p 3478:3478/tcp stun:latest ./build/turn-server "${@:2}"
+    exec podman run --rm -p 3478:3478/udp -p 3478:3478/tcp -p 5349:5349/tcp stun:latest ./build/turn-server "${@:2}"
     ;;
   *)
     echo "usage: $0 [client|server|turn] [args...]" >&2

@@ -15,6 +15,8 @@
 #include <functional>
 #include <vector>
 
+typedef struct ssl_ctx_st SSL_CTX;  // OpenSSL (global namespace)
+
 namespace framework {
 
 // A buffered TCP connection (libevent bufferevent). Takes ownership of `fd`.
@@ -24,6 +26,8 @@ public:
     using EventCallback = std::function<void(TcpConnection&, short)>;
 
     TcpConnection(struct event_base* base, evutil_socket_t fd);
+    // TLS server-side connection: wraps `fd` in a bufferevent_openssl.
+    TcpConnection(struct event_base* base, SSL_CTX* ssl_ctx, evutil_socket_t fd);
     ~TcpConnection();
     TcpConnection(const TcpConnection&) = delete;
     TcpConnection& operator=(const TcpConnection&) = delete;
@@ -37,6 +41,8 @@ public:
     bool valid() const;
 
 private:
+    void init();
+
     static void read_trampoline(struct bufferevent* bev, void* ctx);
     static void event_trampoline(struct bufferevent* bev, short events, void* ctx);
 

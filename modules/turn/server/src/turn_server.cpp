@@ -154,13 +154,15 @@ ClientConn ClientConn::tcp(framework::TcpConnection* conn, Endpoint peer) {
 
 // --- TurnServer -------------------------------------------------------------
 
-TurnServer::TurnServer(std::string relay_address, uint16_t port, std::string realm,
-                       std::string username, std::string password)
-    : relay_address_(std::move(relay_address)),
-      port_(port),
-      realm_(std::move(realm)),
-      username_(std::move(username)) {
-    key_ = message_integrity_key(username_, realm_, password);
+TurnServer::TurnServer(TurnConfig config)
+    : relay_address_(std::move(config.relay_address)),
+      port_(config.port),
+      tls_port_(config.tls_port),
+      realm_(std::move(config.realm)),
+      username_(std::move(config.username)) {
+    key_ = message_integrity_key(username_, realm_, config.password);
+    if (tls_port_ != 0)
+        tls_ctx_ = std::make_unique<framework::TlsContext>(config.tls_cert, config.tls_key);
 }
 
 int TurnServer::run() {
@@ -177,10 +179,25 @@ int TurnServer::run() {
     if (tcp_listener_->valid()) {
         tcp_listener_->set_accept_callback([this](evutil_socket_t fd, const sockaddr* addr,
                                                   socklen_t len) {
-            on_tcp_accept(fd, addr, len);
+            accept_client(fd, addr, len, nullptr);
         });
     } else {
         TURN_LOG_WARNING("turn", "tcp listen failed on tcp/%u", static_cast<unsigned>(port_));
+    }
+
+    if (tls_ctx_ && tls_ctx_->valid()) {
+        tls_listener_ = std::make_unique<framework::TcpListener>(loop_.base(), tls_port_);
+        if (tls_listener_->valid()) {
+            SSL_CTX* ssl_ctx = tls_ctx_->ctx();
+            tls_listener_->set_accept_callback([this, ssl_ctx](evutil_socket_t fd,
+                                                               const sockaddr* addr,
+                                                               socklen_t len) {
+                accept_client(fd, addr, len, ssl_ctx);
+            });
+        } else {
+            TURN_LOG_WARNING("turn", "tls listen failed on tls/%u",
+                             static_cast<unsigned>(tls_port_));
+        }
     }
 
     TURN_LOG_NOTICE("turn", "listening on udp+tcp/%u, relay address %s",
@@ -601,10 +618,14 @@ void TurnServer::handle_peer_data(int relay_fd) {
     send_response(ind, cc);
 }
 
-void TurnServer::on_tcp_accept(evutil_socket_t fd, const sockaddr* addr, socklen_t len) {
+void TurnServer::accept_client(evutil_socket_t fd, const sockaddr* addr, socklen_t len,
+                               SSL_CTX* ssl_ctx) {
     auto client = std::make_unique<TcpClient>();
     client->peer = stun::endpoint_from_sockaddr(addr);
-    client->conn = std::make_unique<framework::TcpConnection>(loop_.base(), fd);
+    if (ssl_ctx)
+        client->conn = std::make_unique<framework::TcpConnection>(loop_.base(), ssl_ctx, fd);
+    else
+        client->conn = std::make_unique<framework::TcpConnection>(loop_.base(), fd);
     if (!client->conn->valid()) {
         evutil_closesocket(fd);
         return;

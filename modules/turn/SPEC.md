@@ -258,7 +258,8 @@ Phases:
    listener; peers connect, the client is notified with `CONNECTION-ATTEMPT`,
    and data streams both ways. Deferred: multiple peer connections and the
    `CONNECTION-ID` attribute (single peer per allocation for now).
-4. **TLS** — `bufferevent_openssl` + a certificate.
+4. **TLS** — done: `framework::TlsContext` (self-signed or PEM cert) plus a
+   TLS listener on the TURNS port (default 5349) via `bufferevent_openssl`.
 
 ## 7. CLI & configuration
 
@@ -270,6 +271,8 @@ turn-server [listen_port] [relay_address]
 - `relay_address` — IP advertised in `XOR-RELAYED-ADDRESS`, default `127.0.0.1`.
 - `TURN_REALM` — realm, default `stun`.
 - `TURN_USERNAME` / `TURN_PASSWORD` — long-term credentials (defaults `user`/`secret`).
+- `TURN_TLS_PORT` — TLS (TURNS) port, default `5349` (`0` disables TLS).
+- `TURN_TLS_CERT` / `TURN_TLS_KEY` — PEM paths (unset ⇒ self-signed cert).
 - `STUN_LOG_BACKEND` — logging backend, as today (default `stderr`).
 - Log module name: `"turn"`.
 

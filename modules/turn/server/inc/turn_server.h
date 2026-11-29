@@ -7,6 +7,7 @@
 #include "event_loop.h"
 #include "stream_framing.h"
 #include "tcp.h"
+#include "tls.h"
 #include "udp_socket.h"
 
 #include <netinet/in.h>
@@ -84,12 +85,23 @@ struct TcpPeer {
     std::string client_key;
 };
 
+// Server configuration.
+struct TurnConfig {
+    std::string relay_address = "127.0.0.1";
+    uint16_t port = 3478;
+    uint16_t tls_port = 5349;  // 0 disables TLS
+    std::string realm = "stun";
+    std::string username = "user";
+    std::string password = "secret";
+    std::string tls_cert;  // PEM path (empty = self-signed)
+    std::string tls_key;   // PEM path (empty = self-signed)
+};
+
 // --- Relay engine -----------------------------------------------------------
 
 class TurnServer {
 public:
-    TurnServer(std::string relay_address, uint16_t port, std::string realm,
-               std::string username, std::string password);
+    explicit TurnServer(TurnConfig config);
     ~TurnServer() = default;
     TurnServer(const TurnServer&) = delete;
     TurnServer& operator=(const TurnServer&) = delete;
@@ -105,11 +117,13 @@ private:
 
     std::string relay_address_;
     uint16_t port_;
+    uint16_t tls_port_;
     std::string realm_;
     std::string username_;
     std::vector<uint8_t> key_;  // MD5(username:realm:password)
     NonceStore nonces_;
     framework::UdpSocket client_sock_;
+    std::unique_ptr<framework::TlsContext> tls_ctx_;
 
     std::map<std::string, Allocation> allocations_;           // client_key -> allocation
     std::map<std::string, framework::UdpSocket> relay_socks_; // client_key -> UDP relay socket
@@ -122,6 +136,7 @@ private:
     // TCP/bufferevent objects: declared after loop_ so they are destroyed (and
     // freed from the event base) before it.
     std::unique_ptr<framework::TcpListener> tcp_listener_;
+    std::unique_ptr<framework::TcpListener> tls_listener_;
     std::map<int, std::unique_ptr<TcpClient>> tcp_clients_;  // tcp fd -> client
     std::map<std::string, TcpRelay> tcp_relays_;             // client_key -> TCP relay
     std::map<int, std::unique_ptr<TcpPeer>> tcp_peers_;      // peer fd -> peer state
@@ -142,7 +157,7 @@ private:
     void handle_send_indication(const Message& msg, const std::string& client_key);
     void handle_peer_data(int relay_fd);
 
-    void on_tcp_accept(evutil_socket_t fd, const sockaddr* addr, socklen_t len);
+    void accept_client(evutil_socket_t fd, const sockaddr* addr, socklen_t len, SSL_CTX* ssl_ctx);
     void on_tcp_read(framework::TcpConnection& conn, const uint8_t* data, size_t len);
     void on_tcp_event(framework::TcpConnection& conn, short events);
     void on_relay_accept(const std::string& client_key, evutil_socket_t fd,
