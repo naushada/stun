@@ -17,7 +17,7 @@ wire it to the existing `stun::client` (reflexive address) and `turn` relay
 - **Signalling in v1 only** — SDP offer/answer and media are later phases.
 - **Media NAT (ICE / TURN)** — later; signalling NAT is via `rport` (built-in).
 - **TLS (SIPS) / SRTP / Digest auth** — later phases.
-- **Presence (SUBSCRIBE/NOTIFY), messaging (MESSAGE)** — out of scope.
+- **Presence (SUBSCRIBE/NOTIFY)** — out of scope. (`MESSAGE` is done in phase 3.)
 
 ## 3. Directory layout
 
@@ -55,6 +55,8 @@ Transport notes:
   RFC 3581 `rport` NATification (public address learned from the registrar's
   `Via` `received`/`rport`), while disabling the separate RFC 5626 OPTIONS
   validation.
+- `NUTAG_MEDIA_ENABLE(0)` disables the SDP offer/answer (soa) engine, so
+  INVITE/ACK/BYE are plain signalling; SDP arrives with media (phase 4).
 - The REGISTER response arrives as `nua_r_register` (not `nua_i_register`,
   which is an incoming REGISTER).
 
@@ -91,8 +93,8 @@ return {
 
 1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
-3. **Call signalling** — INVITE/ACK/BYE + SDP.
-4. **Media (oRTP)** — RTP/RTCP with STUN (ICE) + TURN relay for symmetric NAT.
+3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
+4. **Media (oRTP)** — RTP/RTCP with SDP offer/answer, STUN (ICE) + TURN relay.
 
 ## 9. Testing & build
 

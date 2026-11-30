@@ -29,7 +29,18 @@ public:
     // Returns true on a 2xx response.
     bool run();
 
+    // Phase 3: send a MESSAGE with a text/plain body.
+    bool message(const std::string& to, const std::string& body);
+
+    // Phase 3: place a call (INVITE + ACK, then BYE). Returns true if the full
+    // lifecycle completes with 2xx responses.
+    bool call(const std::string& to);
+
 private:
+    bool invite(const std::string& to);
+    bool bye();
+    bool run_until(int expected_event);
+
     std::unique_ptr<SipClientImpl> impl_;
 };
 

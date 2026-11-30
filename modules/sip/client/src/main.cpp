@@ -58,5 +58,29 @@ int main(int argc, char** argv) {
         STUN_LOG_ERROR("sip", "failed to create SIP UA");
         return 1;
     }
-    return client.run() ? 0 : 1;
+
+    std::string action = (argc > 2) ? argv[2] : "register";
+
+    if (action == "message") {
+        if (argc < 5) {
+            STUN_LOG_ERROR("sip", "usage: sip-client <config> message <to> <body>");
+            return 1;
+        }
+        return client.message(argv[3], argv[4]) ? 0 : 1;
+    }
+
+    if (action == "call") {
+        if (argc < 4) {
+            STUN_LOG_ERROR("sip", "usage: sip-client <config> call <to>");
+            return 1;
+        }
+        return client.call(argv[3]) ? 0 : 1;
+    }
+
+    if (action == "register") {
+        return client.run() ? 0 : 1;
+    }
+
+    STUN_LOG_ERROR("sip", "unknown action '%s' (register|message|call)", action.c_str());
+    return 1;
 }

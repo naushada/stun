@@ -3,6 +3,8 @@
 #include <sofia-sip/nua.h>
 #include <sofia-sip/nua_tag.h>
 #include <sofia-sip/sip.h>
+#include <sofia-sip/sip_protos.h>
+#include <sofia-sip/sip_status.h>
 #include <sofia-sip/sip_tag.h>
 #include <sofia-sip/su.h>
 #include <sofia-sip/su_alloc.h>
@@ -20,6 +22,7 @@ struct SipClientImpl {
     su_root_t* root = nullptr;
     nua_t* nua = nullptr;
     nua_handle_t* handle = nullptr;
+    int expected_event = 0;
     int status = 0;
     bool done = false;
 };
@@ -27,12 +30,18 @@ struct SipClientImpl {
 namespace {
 
 void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nua*/,
-              nua_magic_t* magic, nua_handle_t* /*nh*/, nua_hmagic_t* /*hmagic*/,
+              nua_magic_t* magic, nua_handle_t* nh, nua_hmagic_t* /*hmagic*/,
               sip_t const* /*sip*/, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
-    if (event == nua_r_register) {
+
+    if (event == nua_i_message) {
+        // Incoming MESSAGE: respond 200 OK.
+        if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+    } else if (event == impl->expected_event) {
         impl->status = status;
         impl->done = true;
+        if (event == nua_r_invite && status >= 200 && status < 300 && nh)
+            nua_ack(nh, TAG_NULL());
         su_root_break(impl->root);
     } else if (event == nua_r_shutdown) {
         su_root_break(impl->root);
@@ -56,11 +65,13 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_URL(impl_->url),
+                                NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
                                 TAG_NULL());
     else
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
+                                NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
                                 TAG_NULL());
 }
@@ -87,6 +98,14 @@ bool SipClient::valid() const {
     return impl_->root != nullptr && impl_->nua != nullptr;
 }
 
+bool SipClient::run_until(int expected_event) {
+    impl_->expected_event = expected_event;
+    impl_->done = false;
+    impl_->status = 0;
+    su_root_run(impl_->root);
+    return impl_->done && impl_->status >= 200 && impl_->status < 300;
+}
+
 bool SipClient::run() {
     if (!valid()) return false;
 
@@ -103,8 +122,40 @@ bool SipClient::run() {
                      SIPTAG_CONTACT_STR(impl_->config.contact.c_str()), TAG_NULL());
     }
 
-    su_root_run(impl_->root);
-    return impl_->done && impl_->status >= 200 && impl_->status < 300;
+    return run_until(nua_r_register);
+}
+
+bool SipClient::message(const std::string& to, const std::string& body) {
+    if (!valid()) return false;
+
+    impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
+    if (!impl_->handle) return false;
+
+    sip_payload_t* payload = sip_payload_format(impl_->home, "%s", body.c_str());
+    nua_message(impl_->handle, SIPTAG_TO_STR(to.c_str()),
+                SIPTAG_CONTENT_TYPE_STR("text/plain"), SIPTAG_PAYLOAD(payload), TAG_NULL());
+    return run_until(nua_r_message);
+}
+
+bool SipClient::invite(const std::string& to) {
+    if (!valid()) return false;
+
+    impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
+    if (!impl_->handle) return false;
+
+    nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
+    return run_until(nua_r_invite);
+}
+
+bool SipClient::bye() {
+    if (!valid() || !impl_->handle) return false;
+    nua_bye(impl_->handle, TAG_NULL());
+    return run_until(nua_r_bye);
+}
+
+bool SipClient::call(const std::string& to) {
+    if (!invite(to)) return false;
+    return bye();
 }
 
 }  // namespace sip::client
