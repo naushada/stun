@@ -10,7 +10,7 @@ namespace sip::client {
 struct Config {
     std::string from;       // e.g. "sip:alice@example.com"
     std::string registrar;  // e.g. "sip:example.com"
-    std::string contact;    // optional; empty = let Sofia-SIP choose
+    std::string contact;    // optional; empty = let Sofia-SIP choose (rport NATify)
     std::string local_url;  // UA local URL (e.g. "sip:alice@127.0.0.1:5090"); empty = default
 };
 

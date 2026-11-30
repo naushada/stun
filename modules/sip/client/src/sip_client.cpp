@@ -56,11 +56,13 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_URL(impl_->url),
-                                NUTAG_OUTBOUND("no_validate"), TAG_NULL());
+                                NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
+                                TAG_NULL());
     else
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
-                                NUTAG_OUTBOUND("no_validate"), TAG_NULL());
+                                NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
+                                TAG_NULL());
 }
 
 SipClient::~SipClient() {

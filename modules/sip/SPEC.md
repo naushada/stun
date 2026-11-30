@@ -15,7 +15,7 @@ wire it to the existing `stun::client` (reflexive address) and `turn` relay
 
 - **SIP server / registrar / proxy** — this is a client (UA) only.
 - **Signalling in v1 only** — SDP offer/answer and media are later phases.
-- **ICE / full NAT traversal** — later; v1 just learns the reflexive address.
+- **Media NAT (ICE / TURN)** — later; signalling NAT is via `rport` (built-in).
 - **TLS (SIPS) / SRTP / Digest auth** — later phases.
 - **Presence (SUBSCRIBE/NOTIFY), messaging (MESSAGE)** — out of scope.
 
@@ -51,8 +51,10 @@ The `sip_client` lib wraps this in a small, testable C++ API (no raw `nua` in
 
 Transport notes:
 - A concrete `NUTAG_URL` binds a non-default local port (avoids `*:5060`).
-- `NUTAG_OUTBOUND("no_validate")` disables Sofia-SIP's automatic RFC 5626
-  outbound/OPTIONS address validation (a Phase-2 NAT concern).
+- `NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate")` enables
+  RFC 3581 `rport` NATification (public address learned from the registrar's
+  `Via` `received`/`rport`), while disabling the separate RFC 5626 OPTIONS
+  validation.
 - The REGISTER response arrives as `nua_r_register` (not `nua_i_register`,
   which is an incoming REGISTER).
 
@@ -65,19 +67,13 @@ Transport notes:
 - The `sip_media` lib wraps this behind a small C++ API (create/send/recv), so
   signalling and media stay decoupled.
 
-## 6. STUN / TURN integration (later phases)
+## 6. NAT traversal
 
-- **STUN (phase 2)** — call
-  `stun::client::query_reflexive_address(stun_host, stun_port)` to learn the
-  public (reflexive) address, and place it in the SIP `Contact`/`Via`.
-
-```cpp
-auto reflexive = stun::client::query_reflexive_address("stun.example.com", "3478");
-if (reflexive) sip::client::set_contact(*reflexive);
-```
-
-- **TURN (phase 4)** — for symmetric NAT, the RTP/RTCP stream from `sip_media`
-  is relayed through a TURN allocation (requires a future `turn` client).
+- **Signalling (`rport`, RFC 3581)** — Sofia-SIP NATifies `Contact`/`Via` from
+  the `received`/`rport` the registrar echoes in `Via`
+  (`NUTAG_OUTBOUND("natify use_rport …")`). No STUN is needed for signalling.
+- **Media (STUN/TURN, phase 4)** — RTP/RTCP uses STUN (ICE) and, for symmetric
+  NAT, a TURN relay (requires a future `turn` client).
 
 ## 7. Configuration
 
@@ -87,7 +83,6 @@ Lua config (like `turn.lua`), e.g. `sip.lua`:
 return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
-    stun_server = "stun.example.com:3478",  -- phase 2
     turn_server = "turn.example.com:3478",  -- phase 4 (media relay)
 }
 ```
@@ -95,9 +90,9 @@ return {
 ## 8. Phases
 
 1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
-2. **STUN integration** — reflexive address in `Contact`/`Via`.
+2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + SDP.
-4. **Media (oRTP)** — RTP/RTCP, relayed over TURN for symmetric NAT.
+4. **Media (oRTP)** — RTP/RTCP with STUN (ICE) + TURN relay for symmetric NAT.
 
 ## 9. Testing & build
 

@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-podman build -f Dockerfile -t stun:latest .
+podman build -f Dockerfile -t sofia:latest .
