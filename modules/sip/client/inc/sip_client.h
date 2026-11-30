@@ -12,6 +12,7 @@ struct Config {
     std::string registrar;  // e.g. "sip:example.com"
     std::string contact;    // optional; empty = let Sofia-SIP choose (rport NATify)
     std::string local_url;  // UA local URL (e.g. "sip:alice@127.0.0.1:5090"); empty = default
+    std::string media_addr; // SDP connection address for local media; empty = "127.0.0.1"
 };
 
 struct SipClientImpl;  // opaque
@@ -32,12 +33,14 @@ public:
     // Phase 3: send a MESSAGE with a text/plain body.
     bool message(const std::string& to, const std::string& body);
 
-    // Phase 3: place a call (INVITE + ACK, then BYE). Returns true if the full
-    // lifecycle completes with 2xx responses.
+    // Phase 4: place a call with media. Builds an SDP offer from a local oRTP
+    // session, sends it in the INVITE, parses the 200 OK's SDP answer to set the
+    // remote RTP endpoint, then sends BYE. Returns true if the full lifecycle
+    // completes with 2xx responses.
     bool call(const std::string& to);
 
 private:
-    bool invite(const std::string& to);
+    bool invite(const std::string& to, const std::string& offer);
     bool bye();
     bool run_until(int expected_event);
 

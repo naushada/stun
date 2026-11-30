@@ -26,9 +26,14 @@ modules/sip/
 ├── SPEC.md                  # this file
 ├── client/                  # signalling: Sofia-SIP nua wrapper + CLI
 │   ├── inc/sip_client.h
-│   ├── src/sip_client.cpp   # → lib sip_client (links sofia-sip-ua)
+│   ├── src/sip_client.cpp   # → lib sip_client (links sofia-sip-ua, sip_sdp, sip_media)
 │   ├── src/main.cpp         # → executable sip-client
 │   ├── test/sip_client_test.cpp
+│   └── CMakeLists.txt
+├── sdp/                     # SDP offer/answer helpers (pure C++)
+│   ├── inc/sdp.h
+│   ├── src/sdp.cpp          # → lib sip_sdp
+│   ├── test/sdp_test.cpp
 │   └── CMakeLists.txt
 └── media/                   # RTP/RTCP via oRTP (phase 4)
     ├── inc/sip_media.h
@@ -55,8 +60,9 @@ Transport notes:
   RFC 3581 `rport` NATification (public address learned from the registrar's
   `Via` `received`/`rport`), while disabling the separate RFC 5626 OPTIONS
   validation.
-- `NUTAG_MEDIA_ENABLE(0)` disables the SDP offer/answer (soa) engine, so
-  INVITE/ACK/BYE are plain signalling; SDP arrives with media (phase 4).
+- `NUTAG_MEDIA_ENABLE(0)` disables the SDP offer/answer (soa) engine, so SDP is
+  hand-built and hand-parsed (see §5.1) rather than driven by Sofia-SIP's media
+  subsystem (which we don't use — media is oRTP).
 - The REGISTER response arrives as `nua_r_register` (not `nua_i_register`,
   which is an incoming REGISTER).
 
@@ -88,6 +94,18 @@ Transport notes:
 - `rtp_session_set_local_addr(..., rtcp_port=-1)` binds RTCP to a random port
   (not `rtp+1`); use `rtp_session_get_local_port()` for the RTP port.
 
+## 5.1 SDP (offer/answer)
+
+- `sip_sdp` builds/parses a minimal single-stream PCMU SDP (`m=audio … RTP/AVP 0`
+  with `a=rtpmap:0 PCMU/8000`), pure C++ with no external deps.
+- `call()` creates a `sip::media::MediaSession` on an ephemeral port, builds the
+  offer from its port + `media_addr`, attaches it to the INVITE
+  (`SIPTAG_CONTENT_TYPE_STR("application/sdp")` + `SIPTAG_PAYLOAD`), then parses
+  the 200 OK's `sip_payload` answer (`nua_r_invite`) to call
+  `MediaSession::set_remote()`.
+- The answer body is read from `sip_t::sip_payload` (`pl_data`/`pl_len`); the
+  callback's `sip_t const*` parameter must be named (not `/*sip*/`) to read it.
+
 ## 6. NAT traversal
 
 - **Signalling (`rport`, RFC 3581)** — Sofia-SIP NATifies `Contact`/`Via` from
@@ -104,6 +122,7 @@ Lua config (like `turn.lua`), e.g. `sip.lua`:
 return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
+    media_addr = "127.0.0.1",              -- SDP c= address for local media
     turn_server = "turn.example.com:3478",  -- phase 4 (media relay)
 }
 ```
@@ -113,9 +132,8 @@ return {
 1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
-4. **Media (oRTP)** — RTP/RTCP media session (`sip_media` lib + roundtrip test)
-   is done; SDP offer/answer (INVITE carries the offer, parse the answer to set
-   the remote) and STUN (ICE) + TURN relay remain.
+4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`) and SDP offer/answer
+   (`sip_sdp`) are done; STUN (ICE) + TURN relay for media NAT remain.
 
 ## 9. Testing & build
 

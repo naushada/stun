@@ -1,5 +1,10 @@
 #include "sip_client.h"
 
+#include "sdp.h"
+#include "sip_media.h"
+
+#include "log.h"
+
 #include <sofia-sip/nua.h>
 #include <sofia-sip/nua_tag.h>
 #include <sofia-sip/sip.h>
@@ -25,13 +30,14 @@ struct SipClientImpl {
     int expected_event = 0;
     int status = 0;
     bool done = false;
+    std::string answer_sdp;  // SDP answer captured from the INVITE 200 OK
 };
 
 namespace {
 
 void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nua*/,
               nua_magic_t* magic, nua_handle_t* nh, nua_hmagic_t* /*hmagic*/,
-              sip_t const* /*sip*/, tagi_t /*tags*/[]) {
+              sip_t const* sip_msg, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
 
     if (event == nua_i_message) {
@@ -40,8 +46,14 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
     } else if (event == impl->expected_event) {
         impl->status = status;
         impl->done = true;
-        if (event == nua_r_invite && status >= 200 && status < 300 && nh)
+        if (event == nua_r_invite && status >= 200 && status < 300 && nh) {
             nua_ack(nh, TAG_NULL());
+            // Capture the SDP answer body from the 200 OK.
+            if (sip_msg && sip_msg->sip_payload) {
+                impl->answer_sdp.assign(sip_msg->sip_payload->pl_data,
+                                        sip_msg->sip_payload->pl_len);
+            }
+        }
         su_root_break(impl->root);
     } else if (event == nua_r_shutdown) {
         su_root_break(impl->root);
@@ -137,13 +149,20 @@ bool SipClient::message(const std::string& to, const std::string& body) {
     return run_until(nua_r_message);
 }
 
-bool SipClient::invite(const std::string& to) {
+bool SipClient::invite(const std::string& to, const std::string& offer) {
     if (!valid()) return false;
 
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
-    nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
+    if (offer.empty()) {
+        nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
+    } else {
+        sip_payload_t* payload = sip_payload_format(impl_->home, "%s", offer.c_str());
+        nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()),
+                   SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                   SIPTAG_PAYLOAD(payload), TAG_NULL());
+    }
     return run_until(nua_r_invite);
 }
 
@@ -154,7 +173,29 @@ bool SipClient::bye() {
 }
 
 bool SipClient::call(const std::string& to) {
-    if (!invite(to)) return false;
+    // Create a local RTP session on an ephemeral port; the SDP offer advertises
+    // its port, and the peer's answer tells us where to send media.
+    sip::media::MediaSession media(0);
+    if (!media.valid()) return false;
+
+    const std::string& media_addr = impl_->config.media_addr.empty()
+                                        ? "127.0.0.1"
+                                        : impl_->config.media_addr;
+    const std::string offer = sip::sdp::build_offer(media_addr, media.local_port());
+
+    impl_->answer_sdp.clear();
+    if (!invite(to, offer)) return false;
+
+    std::string remote_addr;
+    int remote_port = 0;
+    if (sip::sdp::parse_answer(impl_->answer_sdp, remote_addr, remote_port)) {
+        media.set_remote(remote_addr, remote_port);
+        STUN_LOG_NOTICE("sip", "media negotiated: rtp %s:%d", remote_addr.c_str(),
+                        remote_port);
+    } else {
+        STUN_LOG_WARNING("sip", "no SDP answer; media not set up");
+    }
+
     return bye();
 }
 

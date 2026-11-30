@@ -4,7 +4,7 @@ pkg_check_modules(SOFIA REQUIRED IMPORTED_TARGET sofia-sip-ua)
 
 add_library(sip_client src/sip_client.cpp)
 target_include_directories(sip_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
-target_link_libraries(sip_client PUBLIC PkgConfig::SOFIA)
+target_link_libraries(sip_client PUBLIC PkgConfig::SOFIA sip_media sip_sdp stun_log)
 
 add_executable(sip-client src/main.cpp)
 target_link_libraries(sip-client PRIVATE sip_client stun_log framework)
