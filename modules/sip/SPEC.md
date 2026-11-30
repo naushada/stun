@@ -69,6 +69,25 @@ Transport notes:
 - The `sip_media` lib wraps this behind a small C++ API (create/send/recv), so
   signalling and media stay decoupled.
 
+### oRTP 4.x gotchas (verified against 4.4.0)
+
+- `ortp_init()`/`ortp_exit()` are process-global and reference-counted; the
+  wrapper reference-counts them across sessions so the last session to die runs
+  `ortp_exit()`.
+- **Manual (scheduler-free) mode** is used: `rtp_session_set_scheduling_mode(0)`
+  then `rtp_session_set_blocking_mode(0)`. Receive is non-blocking; the wrapper
+  adds a bounded poll so `receive()` reads as blocking without a scheduler
+  thread.
+- **Disable the jitter buffer**: `rtp_session_enable_jitter_buffer(session, 0)`.
+  oRTP 4.x enables it by default and holds packets back until the nominal delay
+  elapses, which makes a synchronous roundtrip test appear to receive nothing.
+- `rtp_session_recv_with_ts()` dereferences its `have_more` argument
+  unconditionally (never pass `nullptr`), and skips the socket read when the
+  same `user_ts` is passed twice in a row — pass a fresh monotonic timestamp
+  each call.
+- `rtp_session_set_local_addr(..., rtcp_port=-1)` binds RTCP to a random port
+  (not `rtp+1`); use `rtp_session_get_local_port()` for the RTP port.
+
 ## 6. NAT traversal
 
 - **Signalling (`rport`, RFC 3581)** — Sofia-SIP NATifies `Contact`/`Via` from
@@ -94,7 +113,9 @@ return {
 1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
-4. **Media (oRTP)** — RTP/RTCP with SDP offer/answer, STUN (ICE) + TURN relay.
+4. **Media (oRTP)** — RTP/RTCP media session (`sip_media` lib + roundtrip test)
+   is done; SDP offer/answer (INVITE carries the offer, parse the answer to set
+   the remote) and STUN (ICE) + TURN relay remain.
 
 ## 9. Testing & build
 
