@@ -32,6 +32,13 @@ struct SipClientImpl {
     int status = 0;
     bool done = false;
     std::string answer_sdp;  // SDP answer captured from the INVITE 200 OK
+
+    // UAS (incoming call) state.
+    bool incoming_invite = false;
+    bool incoming_bye = false;
+    bool incoming_cancel = false;
+    std::string incoming_offer;         // SDP offer from the incoming INVITE
+    nua_handle_t* incoming_handle = nullptr;
 };
 
 namespace {
@@ -41,7 +48,27 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
               sip_t const* sip_msg, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
 
-    if (event == nua_i_message) {
+    if (event == nua_i_invite) {
+        // Incoming INVITE: capture the offer and hand control back to answer().
+        impl->incoming_invite = true;
+        impl->incoming_handle = nh;
+        impl->incoming_offer.clear();
+        if (sip_msg && sip_msg->sip_payload) {
+            impl->incoming_offer.assign(sip_msg->sip_payload->pl_data,
+                                        sip_msg->sip_payload->pl_len);
+        }
+        su_root_break(impl->root);
+    } else if (event == nua_i_ack) {
+        // ACK to our 200 OK — nothing to send.
+    } else if (event == nua_i_bye) {
+        impl->incoming_bye = true;
+        if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+        su_root_break(impl->root);
+    } else if (event == nua_i_cancel) {
+        impl->incoming_cancel = true;
+        if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+        su_root_break(impl->root);
+    } else if (event == nua_i_message) {
         // Incoming MESSAGE: respond 200 OK.
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
     } else if (event == impl->expected_event) {
@@ -59,6 +86,26 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
     } else if (event == nua_r_shutdown) {
         su_root_break(impl->root);
     }
+}
+
+// Determine the address + port to advertise for `media` in SDP: the STUN-queried
+// reflexive address when enabled, otherwise the configured media_addr.
+std::pair<std::string, int> advertise_endpoint(const Config& config,
+                                               sip::media::MediaSession& media) {
+    std::string addr = config.media_addr.empty() ? "127.0.0.1" : config.media_addr;
+    int port = media.local_port();
+    if (config.stun_enabled && !config.stun_server.empty()) {
+        stun::client::Server server = stun::client::parse_server(config.stun_server, "3478");
+        auto reflexive = stun::client::query_reflexive_address_from(
+            media.rtp_socket(), server.host, server.port);
+        if (reflexive) {
+            addr = reflexive->address;
+            port = reflexive->port;
+        } else {
+            SIP_LOG_WARNING("sip", "STUN failed; advertising %s:%d", addr.c_str(), port);
+        }
+    }
+    return {addr, port};
 }
 
 }  // namespace
@@ -117,6 +164,22 @@ bool SipClient::run_until(int expected_event) {
     impl_->status = 0;
     su_root_run(impl_->root);
     return impl_->done && impl_->status >= 200 && impl_->status < 300;
+}
+
+bool SipClient::wait_for(bool& flag, std::chrono::milliseconds timeout) {
+    if (timeout.count() <= 0) {
+        while (!flag) su_root_run(impl_->root);
+        return flag;
+    }
+    using clock = std::chrono::steady_clock;
+    const auto deadline = clock::now() + timeout;
+    while (!flag) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - clock::now());
+        if (left.count() <= 0) return false;
+        su_root_step(impl_->root, static_cast<su_duration_t>(left.count()));
+    }
+    return true;
 }
 
 bool SipClient::run() {
@@ -179,28 +242,7 @@ bool SipClient::call(const std::string& to) {
     sip::media::MediaSession media(0);
     if (!media.valid()) return false;
 
-    // Advertise the media endpoint. When STUN is enabled, prefer the reflexive
-    // address of the RTP socket; otherwise use the configured media_addr (which
-    // an rtpengine/Kamailio setup rewrites in the SDP).
-    std::string offer_addr = impl_->config.media_addr.empty()
-                                 ? "127.0.0.1"
-                                 : impl_->config.media_addr;
-    int offer_port = media.local_port();
-
-    if (impl_->config.stun_enabled && !impl_->config.stun_server.empty()) {
-        stun::client::Server server =
-            stun::client::parse_server(impl_->config.stun_server, "3478");
-        auto reflexive = stun::client::query_reflexive_address_from(
-            media.rtp_socket(), server.host, server.port);
-        if (reflexive) {
-            offer_addr = reflexive->address;
-            offer_port = reflexive->port;
-        } else {
-            SIP_LOG_WARNING("sip", "STUN failed; advertising %s:%d",
-                             offer_addr.c_str(), offer_port);
-        }
-    }
-
+    auto [offer_addr, offer_port] = advertise_endpoint(impl_->config, media);
     const std::string offer = sip::sdp::build_offer(offer_addr, offer_port);
 
     impl_->answer_sdp.clear();
@@ -217,6 +259,57 @@ bool SipClient::call(const std::string& to) {
     }
 
     return bye();
+}
+
+bool SipClient::answer(std::chrono::milliseconds timeout) {
+    if (!valid()) return false;
+
+    impl_->incoming_invite = false;
+    impl_->incoming_bye = false;
+    impl_->incoming_cancel = false;
+    impl_->incoming_offer.clear();
+    impl_->incoming_handle = nullptr;
+
+    if (!wait_for(impl_->incoming_invite, timeout)) {
+        SIP_LOG_WARNING("sip", "no incoming call (timeout or shutdown)");
+        return false;
+    }
+
+    // Set up local media from the caller's SDP offer.
+    sip::media::MediaSession media(0);
+    if (!media.valid()) {
+        if (impl_->incoming_handle)
+            nua_respond(impl_->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
+        return false;
+    }
+
+    std::string remote_addr;
+    int remote_port = 0;
+    if (sip::sdp::parse_answer(impl_->incoming_offer, remote_addr, remote_port)) {
+        media.set_remote(remote_addr, remote_port);
+        SIP_LOG_NOTICE("sip", "media remote: rtp %s:%d", remote_addr.c_str(), remote_port);
+    } else {
+        SIP_LOG_WARNING("sip", "INVITE has no SDP offer");
+    }
+
+    auto [answer_addr, answer_port] = advertise_endpoint(impl_->config, media);
+    const std::string answer_sdp = sip::sdp::build_offer(answer_addr, answer_port);
+
+    if (impl_->incoming_handle) {
+        sip_payload_t* payload = sip_payload_format(impl_->home, "%s", answer_sdp.c_str());
+        nua_respond(impl_->incoming_handle, SIP_200_OK,
+                    SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                    SIPTAG_PAYLOAD(payload), TAG_NULL());
+        SIP_LOG_NOTICE("sip", "answered incoming call (rtp %s:%d)", answer_addr.c_str(),
+                       answer_port);
+    }
+
+    // Run until the peer sends BYE (or the timeout expires).
+    if (!wait_for(impl_->incoming_bye, timeout)) {
+        SIP_LOG_WARNING("sip", "call not released (no BYE)");
+        return false;
+    }
+    return true;
 }
 
 }  // namespace sip::client

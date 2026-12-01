@@ -65,6 +65,10 @@ Transport notes:
   subsystem (which we don't use — media is oRTP).
 - The REGISTER response arrives as `nua_r_register` (not `nua_i_register`,
   which is an incoming REGISTER).
+- **UAS (incoming call):** `nua_i_invite` → `nua_respond(200 OK + SDP answer)`;
+  `nua_i_ack` needs no reply; `nua_i_bye` and `nua_i_cancel` → `200 OK`.
+- Sofia-SIP binds each `su_root_t` to one thread — a `SipClient` must be
+  constructed and driven from the same thread.
 
 ## 5. oRTP (media)
 
@@ -169,8 +173,8 @@ return {
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
 4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
-   (`sip_sdp`), and STUN reflexive address for media are done; TURN relay for
-   symmetric NAT remains.
+   (`sip_sdp`), STUN reflexive address for media, and UAS incoming-call handling
+   (`answer()`) are done; TURN relay for symmetric NAT remains.
 
 ## 9. Testing & build
 

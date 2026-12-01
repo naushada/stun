@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -41,10 +42,17 @@ public:
     // completes with 2xx responses.
     bool call(const std::string& to);
 
+    // Phase 4 (UAS): wait for an incoming INVITE, answer it (200 OK + SDP
+    // answer), and run until the call is torn down (BYE). `timeout` bounds the
+    // initial wait for the INVITE (zero = wait forever). Returns true if a call
+    // was answered and then released by BYE.
+    bool answer(std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
+
 private:
     bool invite(const std::string& to, const std::string& offer);
     bool bye();
     bool run_until(int expected_event);
+    bool wait_for(bool& flag, std::chrono::milliseconds timeout);
 
     std::unique_ptr<SipClientImpl> impl_;
 };

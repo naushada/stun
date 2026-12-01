@@ -80,10 +80,15 @@ int main(int argc, char** argv) {
         return client.call(argv[3]) ? 0 : 1;
     }
 
+    if (action == "answer") {
+        // Wait for an incoming call, answer it, and run until BYE.
+        return client.answer() ? 0 : 1;
+    }
+
     if (action == "register") {
         return client.run() ? 0 : 1;
     }
 
-    SIP_LOG_ERROR("sip", "unknown action '%s' (register|message|call)", action.c_str());
+    SIP_LOG_ERROR("sip", "unknown action '%s' (register|message|call|answer)", action.c_str());
     return 1;
 }
