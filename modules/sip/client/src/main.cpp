@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
         ok = cfg.load_file("sip.lua");
     }
     if (!ok) {
-        STUN_LOG_ERROR("sip", "config error: %s", cfg.error().c_str());
+        SIP_LOG_ERROR("sip", "config error: %s", cfg.error().c_str());
         return 1;
     }
 
@@ -51,13 +51,13 @@ int main(int argc, char** argv) {
     config.stun_server = cfg.string("stun_server").value_or("");
 
     if (config.from.empty() || config.registrar.empty()) {
-        STUN_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
+        SIP_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
         return 1;
     }
 
     sip::client::SipClient client(std::move(config));
     if (!client.valid()) {
-        STUN_LOG_ERROR("sip", "failed to create SIP UA");
+        SIP_LOG_ERROR("sip", "failed to create SIP UA");
         return 1;
     }
 
@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
 
     if (action == "message") {
         if (argc < 5) {
-            STUN_LOG_ERROR("sip", "usage: sip-client <config> message <to> <body>");
+            SIP_LOG_ERROR("sip", "usage: sip-client <config> message <to> <body>");
             return 1;
         }
         return client.message(argv[3], argv[4]) ? 0 : 1;
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
 
     if (action == "call") {
         if (argc < 4) {
-            STUN_LOG_ERROR("sip", "usage: sip-client <config> call <to>");
+            SIP_LOG_ERROR("sip", "usage: sip-client <config> call <to>");
             return 1;
         }
         return client.call(argv[3]) ? 0 : 1;
@@ -83,6 +83,6 @@ int main(int argc, char** argv) {
         return client.run() ? 0 : 1;
     }
 
-    STUN_LOG_ERROR("sip", "unknown action '%s' (register|message|call)", action.c_str());
+    SIP_LOG_ERROR("sip", "unknown action '%s' (register|message|call)", action.c_str());
     return 1;
 }

@@ -66,10 +66,11 @@ Project-wide rules that apply to this and every later module:
   `std::unique_ptr<T, Deleter>` whose deleter calls that function — never a raw
   pointer with hand-rolled cleanup. This keeps the resource RAII and
   exception-safe.
-- **Logging API.** The shared `logging/` library exposes one
-  `logging::log(level, module, …)` engine with two macro families: `STUN_LOG_*`
-  for STUN code and `TURN_LOG_*` for TURN code. Pick the family matching the
-  module; never hand-roll printf formatting outside the logger.
+- **Logging API — one macro family per module.** The shared `logging/` library
+  exposes one `logging::log(level, module, …)` engine, with a macro family per
+  module: `STUN_LOG_*` for STUN code, `TURN_LOG_*` for TURN code, `SIP_LOG_*` for
+  SIP code. Each module logs only through its own family — never another
+  module's macros, and never hand-rolled printf formatting outside the logger.
 - **STUN-domain helpers live in `stun_core`**, not re-implemented per server.
   Examples: `Endpoint` ↔ `sockaddr` conversion (`net.h`), `random_transaction_id()`.
 - **Layering:** `framework` → `stun_core` → `turn_core` → servers. A layer may

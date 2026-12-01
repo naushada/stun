@@ -195,7 +195,7 @@ bool SipClient::call(const std::string& to) {
             offer_addr = reflexive->address;
             offer_port = reflexive->port;
         } else {
-            STUN_LOG_WARNING("sip", "STUN failed; advertising %s:%d",
+            SIP_LOG_WARNING("sip", "STUN failed; advertising %s:%d",
                              offer_addr.c_str(), offer_port);
         }
     }
@@ -209,10 +209,10 @@ bool SipClient::call(const std::string& to) {
     int remote_port = 0;
     if (sip::sdp::parse_answer(impl_->answer_sdp, remote_addr, remote_port)) {
         media.set_remote(remote_addr, remote_port);
-        STUN_LOG_NOTICE("sip", "media negotiated: rtp %s:%d", remote_addr.c_str(),
+        SIP_LOG_NOTICE("sip", "media negotiated: rtp %s:%d", remote_addr.c_str(),
                         remote_port);
     } else {
-        STUN_LOG_WARNING("sip", "no SDP answer; media not set up");
+        SIP_LOG_WARNING("sip", "no SDP answer; media not set up");
     }
 
     return bye();
