@@ -31,6 +31,7 @@ struct SipClientImpl {
     int expected_event = 0;
     int status = 0;
     bool done = false;
+    bool shutdown_done = false;
     std::string answer_sdp;  // SDP answer captured from the INVITE 200 OK
 
     // UAS (incoming call) state.
@@ -84,6 +85,7 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
         }
         su_root_break(impl->root);
     } else if (event == nua_r_shutdown) {
+        impl->shutdown_done = true;
         su_root_break(impl->root);
     }
 }
@@ -143,7 +145,10 @@ SipClient::~SipClient() {
     }
     if (impl_->nua) {
         nua_shutdown(impl_->nua);
-        su_root_run(impl_->root);  // process nua_r_shutdown
+        // nua_destroy asserts nua_shutdown completed (nua_r_shutdown processed);
+        // other pending events can break su_root_run early, so loop until done.
+        impl_->shutdown_done = false;
+        while (!impl_->shutdown_done) su_root_run(impl_->root);
         nua_destroy(impl_->nua);
         impl_->nua = nullptr;
     }
