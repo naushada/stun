@@ -36,7 +36,9 @@ bool generate_self_signed(SSL_CTX* ctx) {
     X509_gmtime_adj(X509_get_notAfter(x509), 60 * 60 * 24 * 365);  // 1 year
     X509_set_pubkey(x509, pkey);
 
-    X509_NAME* name = X509_get_subject_name(x509);
+    // OpenSSL 3.4+ returns const X509_NAME* from X509_get_subject_name(); the
+    // underlying name is still the cert's own (mutable) object.
+    X509_NAME* name = const_cast<X509_NAME*>(X509_get_subject_name(x509));
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>("turn.local"), -1, -1, 0);
     X509_set_issuer_name(x509, name);
