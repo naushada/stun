@@ -159,6 +159,10 @@ bool MediaWorker::set_media(int local_port, const std::string& remote_addr,
     return true;
 }
 
+int MediaWorker::local_port() const {
+    return impl_->session ? impl_->session->local_port() : -1;
+}
+
 bool MediaWorker::start() {
     if (!valid()) return false;
     if (!impl_->session || !impl_->session->valid()) return false;

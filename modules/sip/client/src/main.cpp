@@ -4,14 +4,25 @@
 
 #include "log.h"
 
-#include <unistd.h>
+#include <getopt.h>
 
+#include <cstdio>
 #include <iostream>
 #include <iterator>
 #include <string>
 #include <utility>
 
 namespace {
+
+const char* kUsage =
+    "usage: sip-client [options]\n"
+    "\n"
+    "options:\n"
+    "  -c, --config <path>   Lua config file (default: sip.lua; '-' = stdin)\n"
+    "  -a, --action <act>    register|message|call|answer|serve (default: serve)\n"
+    "  -t, --to <uri>        destination for call/message\n"
+    "  -b, --body <text>     message body\n"
+    "  -h, --help            show this help\n";
 
 std::string read_stdin() {
     return std::string(std::istreambuf_iterator<char>(std::cin),
@@ -23,20 +34,39 @@ std::string read_stdin() {
 int main(int argc, char** argv) {
     logging::init_from_env();
 
-    framework::LuaConfig cfg;
-    bool ok;
-    if (argc > 1) {
-        std::string path = argv[1];
-        ok = (path == "-") ? cfg.load_source("stdin", read_stdin())
-                           : cfg.load_file(path);
-    } else if (!isatty(STDIN_FILENO)) {
-        std::string source = read_stdin();
-        ok = (source.find_first_not_of(" \t\n\r") == std::string::npos)
-                 ? cfg.load_file("sip.lua")
-                 : cfg.load_source("stdin", source);
-    } else {
-        ok = cfg.load_file("sip.lua");
+    std::string config_path = "sip.lua";
+    std::string action = "serve";
+    std::string to;
+    std::string body;
+
+    static struct option long_opts[] = {
+        {"config", required_argument, nullptr, 'c'},
+        {"action", required_argument, nullptr, 'a'},
+        {"to",     required_argument, nullptr, 't'},
+        {"body",   required_argument, nullptr, 'b'},
+        {"help",   no_argument,       nullptr, 'h'},
+        {nullptr, 0, nullptr, 0},
+    };
+
+    int c;
+    while ((c = getopt_long(argc, argv, "c:a:t:b:h", long_opts, nullptr)) != -1) {
+        switch (c) {
+            case 'c': config_path = optarg; break;
+            case 'a': action = optarg; break;
+            case 't': to = optarg; break;
+            case 'b': body = optarg; break;
+            case 'h':
+                std::fprintf(stderr, "%s", kUsage);
+                return 0;
+            default:
+                std::fprintf(stderr, "%s", kUsage);
+                return 1;
+        }
     }
+
+    framework::LuaConfig cfg;
+    const bool ok = (config_path == "-") ? cfg.load_source("stdin", read_stdin())
+                                         : cfg.load_file(config_path);
     if (!ok) {
         SIP_LOG_ERROR("sip", "config error: %s", cfg.error().c_str());
         return 1;
@@ -50,6 +80,7 @@ int main(int argc, char** argv) {
     config.media_addr = cfg.string("media_addr").value_or("127.0.0.1");
     config.stun_server = cfg.string("stun_server").value_or("");
     config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);
+    config.audio_device = cfg.string("audio_device").value_or("null");
 
     if (config.from.empty() || config.registrar.empty()) {
         SIP_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
@@ -62,33 +93,31 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::string action = (argc > 2) ? argv[2] : "register";
-
-    if (action == "message") {
-        if (argc < 5) {
-            SIP_LOG_ERROR("sip", "usage: sip-client <config> message <to> <body>");
-            return 1;
-        }
-        return client.message(argv[3], argv[4]) ? 0 : 1;
+    if (action == "serve") {
+        return client.serve() ? 0 : 1;
     }
-
-    if (action == "call") {
-        if (argc < 4) {
-            SIP_LOG_ERROR("sip", "usage: sip-client <config> call <to>");
-            return 1;
-        }
-        return client.call(argv[3]) ? 0 : 1;
-    }
-
-    if (action == "answer") {
-        // Wait for an incoming call, answer it, and run until BYE.
-        return client.answer() ? 0 : 1;
-    }
-
     if (action == "register") {
         return client.run() ? 0 : 1;
     }
+    if (action == "answer") {
+        return client.answer() ? 0 : 1;
+    }
+    if (action == "call") {
+        if (to.empty()) {
+            SIP_LOG_ERROR("sip", "call requires --to <uri>");
+            return 1;
+        }
+        return client.call(to) ? 0 : 1;
+    }
+    if (action == "message") {
+        if (to.empty() || body.empty()) {
+            SIP_LOG_ERROR("sip", "message requires --to <uri> and --body <text>");
+            return 1;
+        }
+        return client.message(to, body) ? 0 : 1;
+    }
 
-    SIP_LOG_ERROR("sip", "unknown action '%s' (register|message|call|answer)", action.c_str());
+    SIP_LOG_ERROR("sip", "unknown action '%s'", action.c_str());
+    std::fprintf(stderr, "%s", kUsage);
     return 1;
 }

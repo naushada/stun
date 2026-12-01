@@ -1,5 +1,6 @@
 #include "sip_client.h"
 
+#include "media_worker.h"
 #include "sdp.h"
 #include "sip_media.h"
 #include "stun_client.h"
@@ -40,9 +41,46 @@ struct SipClientImpl {
     bool incoming_cancel = false;
     std::string incoming_offer;         // SDP offer from the incoming INVITE
     nua_handle_t* incoming_handle = nullptr;
+
+    // Serve mode.
+    bool serve_mode = false;
+    std::unique_ptr<sip::media::MediaWorker> worker;
 };
 
 namespace {
+
+// In serve mode, answer an incoming call: parse the offer, set up media, build
+// the SDP answer, reply 200 OK, and start the media loop.
+void answer_incoming_call(SipClientImpl* impl) {
+    std::string remote_addr;
+    int remote_port = 0;
+    sip::sdp::parse_answer(impl->incoming_offer, remote_addr, remote_port);
+
+    auto worker = std::make_unique<sip::media::MediaWorker>();
+    worker->set_audio(impl->config.audio_device, impl->config.audio_device);
+    if (!worker->set_media(0, remote_addr, remote_port)) {
+        if (impl->incoming_handle)
+            nua_respond(impl->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
+        return;
+    }
+
+    const std::string answer_addr =
+        impl->config.media_addr.empty() ? "127.0.0.1" : impl->config.media_addr;
+    const int local_port = worker->local_port();
+    const std::string answer_sdp = sip::sdp::build_offer(answer_addr, local_port);
+
+    if (impl->incoming_handle) {
+        sip_payload_t* payload = sip_payload_format(impl->home, "%s", answer_sdp.c_str());
+        nua_respond(impl->incoming_handle, SIP_200_OK,
+                    SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                    SIPTAG_PAYLOAD(payload), TAG_NULL());
+    }
+
+    worker->start();
+    impl->worker = std::move(worker);
+    SIP_LOG_NOTICE("sip", "answered incoming call (rtp %s:%d)", answer_addr.c_str(),
+                   local_port);
+}
 
 void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nua*/,
               nua_magic_t* magic, nua_handle_t* nh, nua_hmagic_t* /*hmagic*/,
@@ -50,7 +88,8 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
     auto* impl = static_cast<SipClientImpl*>(magic);
 
     if (event == nua_i_invite) {
-        // Incoming INVITE: capture the offer and hand control back to answer().
+        // Incoming INVITE: capture the offer, then answer in serve mode or hand
+        // control back to answer().
         impl->incoming_invite = true;
         impl->incoming_handle = nh;
         impl->incoming_offer.clear();
@@ -58,20 +97,32 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
             impl->incoming_offer.assign(sip_msg->sip_payload->pl_data,
                                         sip_msg->sip_payload->pl_len);
         }
-        su_root_break(impl->root);
+        if (impl->serve_mode)
+            answer_incoming_call(impl);
+        else
+            su_root_break(impl->root);
     } else if (event == nua_i_ack) {
         // ACK to our 200 OK — nothing to send.
     } else if (event == nua_i_bye) {
         impl->incoming_bye = true;
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
-        su_root_break(impl->root);
+        if (impl->serve_mode) {
+            if (impl->worker) {
+                impl->worker->stop();
+                impl->worker.reset();
+            }
+        } else {
+            su_root_break(impl->root);
+        }
     } else if (event == nua_i_cancel) {
         impl->incoming_cancel = true;
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
-        su_root_break(impl->root);
+        if (!impl->serve_mode) su_root_break(impl->root);
     } else if (event == nua_i_message) {
         // Incoming MESSAGE: respond 200 OK.
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+    } else if (event == nua_r_register && impl->serve_mode) {
+        SIP_LOG_NOTICE("sip", "registered (%d)", status);
     } else if (event == impl->expected_event) {
         impl->status = status;
         impl->done = true;
@@ -314,6 +365,30 @@ bool SipClient::answer(std::chrono::milliseconds timeout) {
         SIP_LOG_WARNING("sip", "call not released (no BYE)");
         return false;
     }
+    return true;
+}
+
+bool SipClient::serve() {
+    if (!valid()) return false;
+    impl_->serve_mode = true;
+
+    impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
+    if (!impl_->handle) return false;
+
+    // Publish the Contact so the registrar can route inbound calls to us.
+    const char* from = impl_->config.from.c_str();
+    const char* registrar = impl_->config.registrar.c_str();
+    if (impl_->config.contact.empty()) {
+        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     TAG_NULL());
+    } else {
+        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     SIPTAG_CONTACT_STR(impl_->config.contact.c_str()), TAG_NULL());
+    }
+
+    // Run the event loop indefinitely; incoming calls are auto-answered by the
+    // callback. Runs until the process is stopped (SIGINT/SIGTERM).
+    su_root_run(impl_->root);
     return true;
 }
 

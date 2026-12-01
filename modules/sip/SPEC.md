@@ -204,11 +204,15 @@ return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
     media_addr = "127.0.0.1",              -- SDP c= advertised for local media
+    audio_device = "null",                 -- "null" = silence/discard; else a device
     stun_enabled = false,                  -- true = query the media reflexive address
     stun_server = "stun.example.com:3478", -- STUN server used when stun_enabled
     turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
 }
 ```
+
+CLI: `sip-client [-c sip.lua] -a <action> [-t <uri>] [-b <text>]`; `sip.lua` is the
+default config and `serve` the default action.
 
 ## 8. Phases
 
@@ -217,9 +221,10 @@ return {
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
 4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
    (`sip_sdp`), STUN reflexive address for media, UAS incoming-call handling
-   (`answer()`), G.711 codec, WAV + miniaudio capture/playback (`sip_audio`), and
-   the MediaWorker active object (`sip_media_worker`) are done; TURN relay for
-   symmetric NAT and wiring the MediaWorker into `call()`/`answer()` remain.
+   (`answer()`), G.711 codec, WAV + miniaudio capture/playback (`sip_audio`),
+   the MediaWorker active object (`sip_media_worker`), and the `serve` mode
+   (REGISTER + auto-answer loop) are done; TURN relay for symmetric NAT and
+   registration refresh/keepalive remain.
 
 ## 9. Testing & build
 

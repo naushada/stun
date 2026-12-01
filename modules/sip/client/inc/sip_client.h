@@ -16,6 +16,7 @@ struct Config {
     std::string media_addr; // SDP connection address for local media; empty = "127.0.0.1"
     std::string stun_server; // STUN server "host:port" for media reflexive addr; empty = none
     bool stun_enabled = false; // query the media reflexive address via STUN
+    std::string audio_device; // capture/playback device; "null" = silence/discard
 };
 
 struct SipClientImpl;  // opaque
@@ -47,6 +48,11 @@ public:
     // initial wait for the INVITE (zero = wait forever). Returns true if a call
     // was answered and then released by BYE.
     bool answer(std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
+
+    // Phase 4 (serve): REGISTER (publish the Contact), then run the event loop
+    // indefinitely, auto-answering incoming calls with media. Runs until the
+    // process is stopped. Returns false if setup fails.
+    bool serve();
 
 private:
     bool invite(const std::string& to, const std::string& offer);

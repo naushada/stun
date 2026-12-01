@@ -30,6 +30,10 @@ public:
     // the signalling thread before start().
     bool set_media(int local_port, const std::string& remote_addr, int remote_port);
 
+    // The bound RTP port (for the SDP answer). Valid after set_media(); -1 if
+    // no media has been set.
+    int local_port() const;
+
     // Start/stop the media loop. Asynchronous: the media thread reacts to the
     // command. start() returns false if the worker can't run (no media set).
     bool start();
