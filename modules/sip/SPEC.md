@@ -138,17 +138,22 @@ The only shared state is the SDP string, plus two one-direction calls:
 ## 5.3 Audio (capture/playback + codec)
 
 - `sip_audio` provides the **G.711 μ-law (PCMU) codec** (`linear_to_ulaw` /
-  `ulaw_to_linear`) matching the `PCMU/8000` payload we advertise in SDP, and a
-  minimal **16-bit mono 8 kHz WAV** reader/writer.
+  `ulaw_to_linear`) matching the `PCMU/8000` payload we advertise in SDP, a
+  minimal **16-bit mono 8 kHz WAV** reader/writer, and an **ALSA** capture/playback
+  backend (`AudioCapture`/`AudioPlayback`, device name configurable, default
+  `"default"`).
 - The WAV reader/writer is the headless stand-in for a **microphone** (read) and
   **speaker** (write) so the full capture→encode→decode→playback path is testable
   in the container. oRTP only transports packets — it neither captures audio nor
   runs the codec.
 - The data path is: mic → linear PCM → `linear_to_ulaw` → `MediaSession::send()`
   → RTP → … → `receive()` → `ulaw_to_linear` → linear PCM → speaker.
-- **Real devices are deferred:** an ALSA/PulseAudio backend (same 16-bit/8 kHz
-  format) is the next step; the container is headless, so device I/O isn't
-  exercised in CI.
+- The ALSA backend uses the **machine's real sound hardware** at runtime; in the
+  headless container, CI exercises it via ALSA's built-in `"null"` device
+  (capture = silence, playback = discard). The `snd_pcm_t*` handle is wrapped
+  with `std::unique_ptr` + a custom deleter.
+- Note: Ubuntu 22.04's `libasound2-dev` ships the umbrella header as
+  `<alsa/asoundlib.h>` (not `<alsa/asound.h>`).
 
 ## 6. NAT traversal
 
@@ -196,8 +201,8 @@ return {
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
 4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
    (`sip_sdp`), STUN reflexive address for media, UAS incoming-call handling
-   (`answer()`), and the G.711 codec + WAV capture/playback (`sip_audio`) are
-   done; TURN relay for symmetric NAT and real-device ALSA/PulseAudio backends
+   (`answer()`), G.711 codec, and WAV + ALSA capture/playback (`sip_audio`) are
+   done; TURN relay for symmetric NAT and wiring the audio loop into the call
    remain.
 
 ## 9. Testing & build
