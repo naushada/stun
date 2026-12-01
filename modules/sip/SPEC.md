@@ -35,10 +35,17 @@ modules/sip/
 │   ├── src/sdp.cpp          # → lib sip_sdp
 │   ├── test/sdp_test.cpp
 │   └── CMakeLists.txt
-└── media/                   # RTP/RTCP via oRTP (phase 4)
-    ├── inc/sip_media.h
-    ├── src/sip_media.cpp    # → lib sip_media (links ortp)
-    ├── test/sip_media_test.cpp
+├── media/                   # RTP/RTCP via oRTP (phase 4)
+│   ├── inc/sip_media.h
+│   ├── src/sip_media.cpp    # → lib sip_media (links ortp)
+│   ├── test/sip_media_test.cpp
+│   └── CMakeLists.txt
+└── audio/                   # G.711 μ-law codec + WAV PCM I/O
+    ├── inc/g711.h
+    ├── inc/wav.h
+    ├── src/g711.cpp         # → lib sip_audio
+    ├── src/wav.cpp
+    ├── test/audio_test.cpp
     └── CMakeLists.txt
 ```
 
@@ -128,6 +135,21 @@ The only shared state is the SDP string, plus two one-direction calls:
 `MediaSession::rtp_socket()` (oRTP → STUN) and `MediaSession::set_remote()`
 (SDP → oRTP). Sofia-SIP and oRTP each own their sockets independently.
 
+## 5.3 Audio (capture/playback + codec)
+
+- `sip_audio` provides the **G.711 μ-law (PCMU) codec** (`linear_to_ulaw` /
+  `ulaw_to_linear`) matching the `PCMU/8000` payload we advertise in SDP, and a
+  minimal **16-bit mono 8 kHz WAV** reader/writer.
+- The WAV reader/writer is the headless stand-in for a **microphone** (read) and
+  **speaker** (write) so the full capture→encode→decode→playback path is testable
+  in the container. oRTP only transports packets — it neither captures audio nor
+  runs the codec.
+- The data path is: mic → linear PCM → `linear_to_ulaw` → `MediaSession::send()`
+  → RTP → … → `receive()` → `ulaw_to_linear` → linear PCM → speaker.
+- **Real devices are deferred:** an ALSA/PulseAudio backend (same 16-bit/8 kHz
+  format) is the next step; the container is headless, so device I/O isn't
+  exercised in CI.
+
 ## 6. NAT traversal
 
 Two sockets, two NAT mappings:
@@ -173,8 +195,10 @@ return {
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
 4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
-   (`sip_sdp`), STUN reflexive address for media, and UAS incoming-call handling
-   (`answer()`) are done; TURN relay for symmetric NAT remains.
+   (`sip_sdp`), STUN reflexive address for media, UAS incoming-call handling
+   (`answer()`), and the G.711 codec + WAV capture/playback (`sip_audio`) are
+   done; TURN relay for symmetric NAT and real-device ALSA/PulseAudio backends
+   remain.
 
 ## 9. Testing & build
 

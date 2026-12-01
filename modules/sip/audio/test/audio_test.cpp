@@ -1,0 +1,107 @@
+#include "g711.h"
+#include "wav.h"
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        if (!(cond)) {                                                  \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                 \
+        }                                                               \
+    } while (0)
+
+void test_known_vectors() {
+    CHECK(sip::audio::ulaw_to_linear(0xFF) == 0);      // +0
+    CHECK(sip::audio::ulaw_to_linear(0x7F) == 0);      // -0
+    CHECK(sip::audio::ulaw_to_linear(0x00) == -32124); // negative max
+    CHECK(sip::audio::ulaw_to_linear(0x80) == 32124);  // positive max
+
+    CHECK(sip::audio::linear_to_ulaw(0) == 0xFF);
+    CHECK(sip::audio::linear_to_ulaw(-32124) == 0x00);
+    CHECK(sip::audio::linear_to_ulaw(32124) == 0x80);
+}
+
+void test_roundtrip() {
+    // μ-law is ~14-bit logarithmic: decode(encode(x)) stays within half a step
+    // of x (≤ 512 in the top segment).
+    for (int x = -32000; x <= 32000; x += 13) {
+        int16_t in = static_cast<int16_t>(x);
+        int16_t out = sip::audio::ulaw_to_linear(sip::audio::linear_to_ulaw(in));
+        int err = out - in;
+        if (err < 0) err = -err;
+        CHECK(err <= 512);
+    }
+}
+
+void test_bulk() {
+    const int16_t in[4] = {0, 32124, -32124, 1000};
+    uint8_t ulaw[4] = {};
+    sip::audio::linear_to_ulaw(in, ulaw, 4);
+    int16_t out[4] = {};
+    sip::audio::ulaw_to_linear(ulaw, out, 4);
+    for (int i = 0; i < 4; ++i) {
+        int err = out[i] - in[i];
+        if (err < 0) err = -err;
+        CHECK(err <= 512);
+    }
+}
+
+void test_wav_roundtrip() {
+    const std::string path = "/tmp/sip_audio_test.wav";
+    std::vector<int16_t> in;
+    for (int i = 0; i < 1600; ++i)
+        in.push_back(static_cast<int16_t>((i * 37) % 65536 - 32768));
+
+    CHECK(sip::audio::write_wav(path, in));
+
+    std::vector<int16_t> out;
+    CHECK(sip::audio::read_wav(path, out));
+    CHECK(out.size() == in.size());
+    if (out.size() == in.size()) {
+        for (std::size_t i = 0; i < in.size(); ++i) CHECK(out[i] == in[i]);
+    }
+}
+
+void test_sine_pipeline() {
+    // Simulate capture -> u-law encode -> decode -> playback with a 440 Hz tone.
+    constexpr int n = 8000;
+    std::vector<int16_t> pcm(n);
+    for (int i = 0; i < n; ++i)
+        pcm[i] = static_cast<int16_t>(16000.0 * std::sin(2.0 * 3.14159265358979 * 440.0 * i / 8000.0));
+
+    std::vector<uint8_t> ulaw(n);
+    sip::audio::linear_to_ulaw(pcm.data(), ulaw.data(), n);
+
+    std::vector<int16_t> decoded(n);
+    sip::audio::ulaw_to_linear(ulaw.data(), decoded.data(), n);
+
+    for (int i = 0; i < n; ++i) {
+        int err = decoded[i] - pcm[i];
+        if (err < 0) err = -err;
+        CHECK(err <= 512);
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_known_vectors();
+    test_roundtrip();
+    test_bulk();
+    test_wav_roundtrip();
+    test_sine_pipeline();
+
+    if (failures == 0) {
+        std::printf("All audio tests passed.\n");
+        return 0;
+    }
+    std::printf("%d test(s) failed.\n", failures);
+    return 1;
+}
