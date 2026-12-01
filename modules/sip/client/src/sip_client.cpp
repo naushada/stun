@@ -45,6 +45,7 @@ struct SipClientImpl {
     // Serve mode.
     bool serve_mode = false;
     std::unique_ptr<sip::media::MediaWorker> worker;
+    su_timer_t* register_timer = nullptr;  // periodic re-REGISTER
 };
 
 namespace {
@@ -80,6 +81,32 @@ void answer_incoming_call(SipClientImpl* impl) {
     impl->worker = std::move(worker);
     SIP_LOG_NOTICE("sip", "answered incoming call (rtp %s:%d)", answer_addr.c_str(),
                    local_port);
+}
+
+// Send a REGISTER on `impl->handle` (which must already be created). The Expires
+// is derived from the refresh interval.
+void send_register(SipClientImpl* impl) {
+    if (!impl->handle) return;
+    const char* from = impl->config.from.c_str();
+    const char* registrar = impl->config.registrar.c_str();
+    const std::string expires =
+        std::to_string(impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
+    if (impl->config.contact.empty()) {
+        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
+    } else {
+        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     SIPTAG_CONTACT_STR(impl->config.contact.c_str()),
+                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
+    }
+}
+
+// Periodic re-REGISTER callback (runs on the Sofia root thread).
+void re_register_cb(su_root_magic_t*, su_timer_t*, su_timer_arg_t* arg) {
+    auto* impl = static_cast<SipClientImpl*>(arg);
+    send_register(impl);
+    SIP_LOG_NOTICE("sip", "re-REGISTER sent (refresh %d ms)",
+                   impl->config.register_refresh_ms);
 }
 
 void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nua*/,
@@ -190,6 +217,10 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
 }
 
 SipClient::~SipClient() {
+    if (impl_->register_timer) {
+        su_timer_destroy(impl_->register_timer);
+        impl_->register_timer = nullptr;
+    }
     if (impl_->handle) {
         nua_handle_destroy(impl_->handle);
         impl_->handle = nullptr;
@@ -244,16 +275,7 @@ bool SipClient::run() {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
-    const char* from = impl_->config.from.c_str();
-    const char* registrar = impl_->config.registrar.c_str();
-    if (impl_->config.contact.empty()) {
-        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     TAG_NULL());
-    } else {
-        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     SIPTAG_CONTACT_STR(impl_->config.contact.c_str()), TAG_NULL());
-    }
-
+    send_register(impl_.get());
     return run_until(nua_r_register);
 }
 
@@ -375,15 +397,15 @@ bool SipClient::serve() {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
-    // Publish the Contact so the registrar can route inbound calls to us.
-    const char* from = impl_->config.from.c_str();
-    const char* registrar = impl_->config.registrar.c_str();
-    if (impl_->config.contact.empty()) {
-        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     TAG_NULL());
-    } else {
-        nua_register(impl_->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     SIPTAG_CONTACT_STR(impl_->config.contact.c_str()), TAG_NULL());
+    // Publish the Contact so the registrar can route inbound calls to us, then
+    // re-REGISTER periodically before the registration expires.
+    send_register(impl_.get());
+
+    su_timer_t* timer = su_timer_create(su_root_task(impl_->root), 0);
+    if (timer) {
+        su_timer_set_interval(timer, re_register_cb, impl_.get(),
+                              static_cast<su_duration_t>(impl_->config.register_refresh_ms));
+        impl_->register_timer = timer;
     }
 
     // Run the event loop indefinitely; incoming calls are auto-answered by the

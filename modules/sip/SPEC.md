@@ -205,6 +205,7 @@ return {
     from = "sip:alice@example.com",
     media_addr = "127.0.0.1",              -- SDP c= advertised for local media
     audio_device = "null",                 -- "null" = silence/discard; else a device
+    register_refresh_ms = 3600000,         -- re-REGISTER interval (milliseconds)
     stun_enabled = false,                  -- true = query the media reflexive address
     stun_server = "stun.example.com:3478", -- STUN server used when stun_enabled
     turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
@@ -223,8 +224,8 @@ default config and `serve` the default action.
    (`sip_sdp`), STUN reflexive address for media, UAS incoming-call handling
    (`answer()`), G.711 codec, WAV + miniaudio capture/playback (`sip_audio`),
    the MediaWorker active object (`sip_media_worker`), and the `serve` mode
-   (REGISTER + auto-answer loop) are done; TURN relay for symmetric NAT and
-   registration refresh/keepalive remain.
+   (REGISTER + auto-answer loop + periodic re-REGISTER) are done; TURN relay for
+   symmetric NAT remains.
 
 ## 9. Testing & build
 

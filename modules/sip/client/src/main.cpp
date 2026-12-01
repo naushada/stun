@@ -81,6 +81,8 @@ int main(int argc, char** argv) {
     config.stun_server = cfg.string("stun_server").value_or("");
     config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);
     config.audio_device = cfg.string("audio_device").value_or("null");
+    config.register_refresh_ms =
+        static_cast<int>(cfg.integer("register_refresh_ms").value_or(3600000));
 
     if (config.from.empty() || config.registrar.empty()) {
         SIP_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
