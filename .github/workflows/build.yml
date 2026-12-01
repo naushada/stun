@@ -49,9 +49,13 @@ jobs:
           echo "--- libortp location ---"; find "$(brew --prefix)" -name 'libortp*.dylib' 2>/dev/null | head
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_EXE_LINKER_FLAGS="${BREW_LINK_FLAGS}" \
-              -DCMAKE_SHARED_LINKER_FLAGS="${BREW_LINK_FLAGS}"
+        run: |
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"
+          pkg-config --cflags --libs ortp
+          find "$(brew --prefix)" -name 'libortp*' 2>/dev/null | head
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_EXE_LINKER_FLAGS="${BREW_LINK_FLAGS}" \
+                -DCMAKE_SHARED_LINKER_FLAGS="${BREW_LINK_FLAGS}"
 
       - name: Build
         run: cmake --build build -j
