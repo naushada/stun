@@ -1,6 +1,7 @@
 # SIP client: Sofia-SIP nua wrapper + CLI.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SOFIA REQUIRED IMPORTED_TARGET sofia-sip-ua)
+stun_sanitize_pc_target(PkgConfig::SOFIA)
 
 add_library(sip_client src/sip_client.cpp)
 target_include_directories(sip_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)

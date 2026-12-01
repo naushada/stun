@@ -11,6 +11,23 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 enable_testing()
 
+# Homebrew's *.pc files bake in versioned Cellar paths (e.g.
+# /opt/homebrew/Cellar/openssl@4/4.0.3/include) that go stale after upgrades.
+# Those stale -I flags are harmless, but CMake's generator rejects the imported
+# target. Drop non-existent include dirs from a pkg-config IMPORTED target.
+function(stun_sanitize_pc_target _target)
+    get_target_property(_incs ${_target} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_incs)
+        set(_kept "")
+        foreach(_d IN LISTS _incs)
+            if(EXISTS "${_d}")
+                list(APPEND _kept "${_d}")
+            endif()
+        endforeach()
+        set_target_properties(${_target} PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_kept}")
+    endif()
+endfunction()
+
 add_subdirectory(modules/framework)
 add_subdirectory(logging)
 add_subdirectory(modules/stun/core)
