@@ -99,20 +99,52 @@ Transport notes:
 - `sip_sdp` builds/parses a minimal single-stream PCMU SDP (`m=audio … RTP/AVP 0`
   with `a=rtpmap:0 PCMU/8000`), pure C++ with no external deps.
 - `call()` creates a `sip::media::MediaSession` on an ephemeral port, builds the
-  offer from its port + `media_addr`, attaches it to the INVITE
+  offer from its port + `media_addr` (or the STUN-queried reflexive address, see
+  §6), attaches it to the INVITE
   (`SIPTAG_CONTENT_TYPE_STR("application/sdp")` + `SIPTAG_PAYLOAD`), then parses
   the 200 OK's `sip_payload` answer (`nua_r_invite`) to call
   `MediaSession::set_remote()`.
 - The answer body is read from `sip_t::sip_payload` (`pl_data`/`pl_len`); the
   callback's `sip_t const*` parameter must be named (not `/*sip*/`) to read it.
 
+## 5.2 How Sofia-SIP and oRTP communicate
+
+They do not talk to each other directly. SDP is the only contract between the
+signalling layer (Sofia-SIP) and the media layer (oRTP); `sip_client` is the glue:
+
+- **Outgoing (offer):** `call()` asks `MediaSession::local_port()` (plus the
+  STUN-queried reflexive address) for the local media endpoint, `sip_sdp` turns
+  it into an SDP body, and Sofia-SIP sends that body in the INVITE. Sofia never
+  touches oRTP's socket.
+- **Incoming (answer):** the INVITE `200 OK` carries the peer's SDP; the nua
+  callback reads `sip_t::sip_payload`, `sip_sdp` parses the remote endpoint, and
+  `MediaSession::set_remote()` points oRTP at it. oRTP never parses SIP.
+
+The only shared state is the SDP string, plus two one-direction calls:
+`MediaSession::rtp_socket()` (oRTP → STUN) and `MediaSession::set_remote()`
+(SDP → oRTP). Sofia-SIP and oRTP each own their sockets independently.
+
 ## 6. NAT traversal
 
-- **Signalling (`rport`, RFC 3581)** — Sofia-SIP NATifies `Contact`/`Via` from
-  the `received`/`rport` the registrar echoes in `Via`
-  (`NUTAG_OUTBOUND("natify use_rport …")`). No STUN is needed for signalling.
-- **Media (STUN/TURN, phase 4)** — RTP/RTCP uses STUN (ICE) and, for symmetric
-  NAT, a TURN relay (requires a future `turn` client).
+Two sockets, two NAT mappings:
+
+| Layer      | Socket                 | Reflexive address          | Mechanism |
+|------------|------------------------|----------------------------|-----------|
+| Signalling | Sofia-SIP SIP socket   | Via `received`/`rport`     | passive (`NUTAG_OUTBOUND("natify use_rport …")`), no STUN |
+| Media      | oRTP RTP/RTCP socket   | STUN binding on that socket| explicit `stun::client::query_reflexive_address_from()` |
+
+- **Signalling** — the SIP socket receives responses on the same socket it sent
+  from, so the NAT binding already exists; `rport` + keepalive lets the
+  registrar echo the mapping back in `Via`. No STUN query is needed for
+  signalling.
+- **Media** — the RTP socket is a *different* socket with its own mapping, so its
+  reflexive address must be discovered by the media layer itself. STUN must run
+  on the very RTP socket (`MediaSession::rtp_socket()`), not a throwaway socket,
+  because NAT maps per-socket. `call()` queries `stun_server` from that socket
+  and advertises the returned `IP:port` in the SDP offer, falling back to
+  `media_addr` on failure.
+- **Symmetric NAT** — STUN alone cannot traverse it; media must go through a TURN
+  relay (not yet wired; needs the `turn` client).
 
 ## 7. Configuration
 
@@ -122,8 +154,9 @@ Lua config (like `turn.lua`), e.g. `sip.lua`:
 return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
-    media_addr = "127.0.0.1",              -- SDP c= address for local media
-    turn_server = "turn.example.com:3478",  -- phase 4 (media relay)
+    media_addr = "127.0.0.1",              -- SDP c= fallback for local media
+    stun_server = "stun.example.com:3478", -- media reflexive address (STUN)
+    turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
 }
 ```
 
@@ -132,8 +165,9 @@ return {
 1. **SIP client (Sofia-SIP `nua`)** — REGISTER to a registrar. ✓ done
 2. **Signalling NAT via `rport`** — Sofia-SIP NATifies `Contact`/`Via`. ✓ done
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
-4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`) and SDP offer/answer
-   (`sip_sdp`) are done; STUN (ICE) + TURN relay for media NAT remain.
+4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
+   (`sip_sdp`), and STUN reflexive address for media are done; TURN relay for
+   symmetric NAT remains.
 
 ## 9. Testing & build
 

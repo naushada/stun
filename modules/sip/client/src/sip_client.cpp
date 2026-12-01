@@ -2,6 +2,7 @@
 
 #include "sdp.h"
 #include "sip_media.h"
+#include "stun_client.h"
 
 #include "log.h"
 
@@ -174,14 +175,32 @@ bool SipClient::bye() {
 
 bool SipClient::call(const std::string& to) {
     // Create a local RTP session on an ephemeral port; the SDP offer advertises
-    // its port, and the peer's answer tells us where to send media.
+    // its endpoint, and the peer's answer tells us where to send media.
     sip::media::MediaSession media(0);
     if (!media.valid()) return false;
 
-    const std::string& media_addr = impl_->config.media_addr.empty()
-                                        ? "127.0.0.1"
-                                        : impl_->config.media_addr;
-    const std::string offer = sip::sdp::build_offer(media_addr, media.local_port());
+    // Advertise the media endpoint. Prefer the reflexive (STUN) address of the
+    // RTP socket; fall back to the configured media_addr (or loopback).
+    std::string offer_addr = impl_->config.media_addr.empty()
+                                 ? "127.0.0.1"
+                                 : impl_->config.media_addr;
+    int offer_port = media.local_port();
+
+    if (!impl_->config.stun_server.empty()) {
+        stun::client::Server server =
+            stun::client::parse_server(impl_->config.stun_server, "3478");
+        auto reflexive = stun::client::query_reflexive_address_from(
+            media.rtp_socket(), server.host, server.port);
+        if (reflexive) {
+            offer_addr = reflexive->address;
+            offer_port = reflexive->port;
+        } else {
+            STUN_LOG_WARNING("sip", "STUN failed; advertising %s:%d",
+                             offer_addr.c_str(), offer_port);
+        }
+    }
+
+    const std::string offer = sip::sdp::build_offer(offer_addr, offer_port);
 
     impl_->answer_sdp.clear();
     if (!invite(to, offer)) return false;

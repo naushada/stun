@@ -20,6 +20,10 @@ public:
     bool valid() const;
     int local_port() const;
 
+    // The underlying RTP socket descriptor (for running STUN on this very
+    // socket, since the NAT mapping is per-socket). -1 if invalid.
+    int rtp_socket() const;
+
     // Set the remote peer (RTP address + port) from the SDP answer.
     void set_remote(const std::string& address, int port);
 

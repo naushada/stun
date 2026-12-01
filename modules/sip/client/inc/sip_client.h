@@ -13,6 +13,7 @@ struct Config {
     std::string contact;    // optional; empty = let Sofia-SIP choose (rport NATify)
     std::string local_url;  // UA local URL (e.g. "sip:alice@127.0.0.1:5090"); empty = default
     std::string media_addr; // SDP connection address for local media; empty = "127.0.0.1"
+    std::string stun_server; // STUN server "host:port" for media reflexive addr; empty = none
 };
 
 struct SipClientImpl;  // opaque

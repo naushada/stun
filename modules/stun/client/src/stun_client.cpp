@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 
 #include <chrono>
+#include <cstring>
 #include <exception>
 #include <vector>
 
@@ -45,8 +46,8 @@ framework::UdpSocket connect_socket(const addrinfo* res, const sockaddr** out_ad
     return framework::UdpSocket();
 }
 
-// Wait up to `timeout` for one datagram on `sock`.
-std::optional<std::vector<uint8_t>> await_response(framework::UdpSocket& sock,
+// Wait up to `timeout` for one datagram on `fd` (which we do not own).
+std::optional<std::vector<uint8_t>> await_response(int fd,
                                                    std::chrono::milliseconds timeout) {
     std::vector<uint8_t> buffer(2048);
     sockaddr_storage from{};
@@ -54,20 +55,20 @@ std::optional<std::vector<uint8_t>> await_response(framework::UdpSocket& sock,
     ssize_t n = -1;
 
     framework::EventLoop loop;
-    loop.add_read(sock.fd(), [&](int) {
-        n = sock.receive_from(reinterpret_cast<sockaddr*>(&from), &from_len,
-                              buffer.data(), buffer.size());
+    loop.add_read(fd, [&](int) {
+        n = ::recvfrom(fd, buffer.data(), buffer.size(), 0,
+                       reinterpret_cast<sockaddr*>(&from), &from_len);
         loop.stop();
     });
     loop.run_for(timeout);
-    loop.remove_read(sock.fd());
+    loop.remove_read(fd);
 
     if (n < 0) {
         STUN_LOG_ERROR("client", "no response (timeout or network error)");
         return std::nullopt;
     }
     buffer.resize(static_cast<size_t>(n));
-    return std::move(buffer);
+    return buffer;
 }
 
 // Decode and validate a Binding response against `request`; return the mapped
@@ -95,7 +96,41 @@ std::optional<Endpoint> parse_binding_response(const std::vector<uint8_t>& data,
     return endpoint;
 }
 
+// Send a Binding request from `fd` to `peer_addr`, await and parse the response.
+std::optional<Endpoint> query_from_socket(int fd, const sockaddr* peer_addr,
+                                          socklen_t peer_len,
+                                          std::chrono::milliseconds timeout) {
+    Message request = make_binding_request();
+    std::vector<uint8_t> packet = request.encode();
+
+    if (::sendto(fd, packet.data(), packet.size(), 0, peer_addr, peer_len) < 0) {
+        STUN_LOG_ERROR("client", "send failed");
+        return std::nullopt;
+    }
+
+    auto data = await_response(fd, timeout);
+    if (!data) return std::nullopt;
+
+    return parse_binding_response(*data, request);
+}
+
 }  // namespace
+
+Server parse_server(const std::string& arg, const std::string& default_port) {
+    if (!arg.empty() && arg.front() == '[') {
+        auto close = arg.find(']');
+        if (close != std::string::npos) {
+            std::string port = default_port;
+            if (close + 1 < arg.size() && arg[close + 1] == ':')
+                port = arg.substr(close + 2);
+            return {arg.substr(1, close - 1), port};
+        }
+    }
+    auto colon = arg.rfind(':');
+    if (colon != std::string::npos && arg.find(':') == colon)
+        return {arg.substr(0, colon), arg.substr(colon + 1)};
+    return {arg, default_port};
+}
 
 Message make_binding_request() {
     Message msg;
@@ -115,27 +150,48 @@ std::optional<Endpoint> mapped_address(const Message& response) {
 std::optional<Endpoint> query_reflexive_address(const std::string& host,
                                                 const std::string& port,
                                                 std::chrono::milliseconds timeout) {
-    Message request = make_binding_request();
-    std::vector<uint8_t> packet = request.encode();
-
     addrinfo* res = nullptr;
     if (!resolve_udp(host, port, &res)) return std::nullopt;
 
     const sockaddr* peer_addr = nullptr;
     socklen_t peer_len = 0;
     framework::UdpSocket sock = connect_socket(res, &peer_addr, &peer_len);
+
+    // Copy the peer address before freeing the addrinfo list.
+    sockaddr_storage peer{};
+    socklen_t plen = peer_len;
+    if (plen > sizeof(peer)) plen = sizeof(peer);
+    std::memcpy(&peer, peer_addr, plen);
     freeaddrinfo(res);
+
     if (!sock.valid()) return std::nullopt;
 
-    if (sock.send_to(peer_addr, peer_len, packet.data(), packet.size()) < 0) {
-        STUN_LOG_ERROR("client", "send failed");
-        return std::nullopt;
+    auto endpoint = query_from_socket(sock.fd(), reinterpret_cast<const sockaddr*>(&peer),
+                                      plen, timeout);
+    if (endpoint) {
+        STUN_LOG_NOTICE("client", "mapped address: %s:%u (%s)",
+                        endpoint->address.c_str(), static_cast<unsigned>(endpoint->port),
+                        family_name(endpoint->family));
     }
+    return endpoint;
+}
 
-    auto data = await_response(sock, timeout);
-    if (!data) return std::nullopt;
+std::optional<Endpoint> query_reflexive_address_from(int socket_fd,
+                                                     const std::string& host,
+                                                     const std::string& port,
+                                                     std::chrono::milliseconds timeout) {
+    addrinfo* res = nullptr;
+    if (!resolve_udp(host, port, &res)) return std::nullopt;
 
-    auto endpoint = parse_binding_response(*data, request);
+    // Copy the first resolved peer address before freeing the addrinfo list.
+    sockaddr_storage peer{};
+    socklen_t plen = res->ai_addrlen;
+    if (plen > sizeof(peer)) plen = sizeof(peer);
+    std::memcpy(&peer, res->ai_addr, plen);
+    freeaddrinfo(res);
+
+    auto endpoint = query_from_socket(socket_fd, reinterpret_cast<const sockaddr*>(&peer),
+                                      plen, timeout);
     if (endpoint) {
         STUN_LOG_NOTICE("client", "mapped address: %s:%u (%s)",
                         endpoint->address.c_str(), static_cast<unsigned>(endpoint->port),

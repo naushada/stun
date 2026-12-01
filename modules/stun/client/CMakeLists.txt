@@ -7,5 +7,5 @@ add_executable(stun-client src/main.cpp)
 target_link_libraries(stun-client PRIVATE stun_client stun_log)
 
 add_executable(stun-client-test test/client_test.cpp)
-target_link_libraries(stun-client-test PRIVATE stun_client)
+target_link_libraries(stun-client-test PRIVATE stun_client stun_server framework)
 add_test(NAME client COMMAND stun-client-test)

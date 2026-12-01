@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
     config.contact = cfg.string("contact").value_or("");
     config.local_url = cfg.string("local_url").value_or("");
     config.media_addr = cfg.string("media_addr").value_or("127.0.0.1");
+    config.stun_server = cfg.string("stun_server").value_or("");
 
     if (config.from.empty() || config.registrar.empty()) {
         STUN_LOG_ERROR("sip", "config requires 'from' and 'registrar'");

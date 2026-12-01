@@ -74,6 +74,11 @@ int MediaSession::local_port() const {
     return impl_->local_port;
 }
 
+int MediaSession::rtp_socket() const {
+    if (!impl_->session) return -1;
+    return static_cast<int>(rtp_session_get_rtp_socket(impl_->session));
+}
+
 void MediaSession::set_remote(const std::string& address, int port) {
     if (impl_->session)
         rtp_session_set_remote_addr(impl_->session, address.c_str(), port);
