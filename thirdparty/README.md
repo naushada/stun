@@ -8,6 +8,14 @@ The appliance uses two off-the-shelf daemons, spawned by `collect.sh`:
   when one is configured; otherwise it keeps them local only ("does nothing"
   remote).
 
+## Vendored libraries
+
+- **`miniaudio/`** — single-header audio I/O (`miniaudio.h`, v0.11.26, public
+  domain / MIT-0), used by `modules/sip/audio` for cross-platform capture and
+  playback (ALSA/PulseAudio on Linux, CoreAudio on macOS, WASAPI on Windows).
+  Backends are `dlopen()`ed at runtime, so no audio dev package is needed to
+  build.
+
 ## How it works
 
 The STUN app logs to syslog (`STUN_LOG_BACKEND=syslog`, which `collect.sh`

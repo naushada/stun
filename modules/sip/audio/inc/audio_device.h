@@ -1,5 +1,7 @@
-// audio_device.h — real audio capture/playback via ALSA, 16-bit mono 8 kHz
-// (the same sample format as the G.711 PCMU payload and the WAV backend).
+// audio_device.h — real audio capture/playback via miniaudio, 16-bit mono
+// 8 kHz (the same sample format as the G.711 PCMU payload and the WAV backend).
+// miniaudio selects the platform backend (ALSA/PulseAudio on Linux, CoreAudio on
+// macOS, WASAPI on Windows).
 
 #pragma once
 
@@ -10,10 +12,11 @@
 
 namespace sip::audio {
 
-// Captures 16-bit mono 8 kHz linear PCM from an ALSA device.
+// Captures 16-bit mono 8 kHz linear PCM from an audio device.
 class AudioCapture {
 public:
-    // Open `device` (an ALSA PCM name, e.g. "default"; "null" for testing).
+    // Open `device`: "null" forces miniaudio's null backend (silence, for tests);
+    // any other value uses the platform default device.
     explicit AudioCapture(const std::string& device = "default");
     ~AudioCapture();
     AudioCapture(const AudioCapture&) = delete;
@@ -21,7 +24,7 @@ public:
 
     bool valid() const;
 
-    // Read up to `frames` samples; returns frames read (0 on error).
+    // Read up to `frames` samples; returns frames read (0 on error/timeout).
     std::size_t read(int16_t* out, std::size_t frames);
 
 private:
@@ -29,7 +32,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Plays 16-bit mono 8 kHz linear PCM to an ALSA device.
+// Plays 16-bit mono 8 kHz linear PCM to an audio device.
 class AudioPlayback {
 public:
     explicit AudioPlayback(const std::string& device = "default");
@@ -39,7 +42,7 @@ public:
 
     bool valid() const;
 
-    // Write `frames` samples; returns frames written (0 on error).
+    // Write `frames` samples; returns frames written (0 on error/timeout).
     std::size_t write(const int16_t* in, std::size_t frames);
 
 private:
