@@ -36,8 +36,13 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install cmake pkg-config libevent openssl@3 lua sofia-sip ortp
-          # openssl@3 is keg-only; expose its pkg-config files.
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
+          # Expose keg-only and opt-* packages to pkg-config and the linker.
+          PKG_DIRS="$(brew --prefix)/lib/pkgconfig"
+          LIB_DIRS="$(brew --prefix)/lib"
+          for d in "$(brew --prefix)"/opt/*/lib/pkgconfig; do PKG_DIRS="$PKG_DIRS:$d"; done
+          for d in "$(brew --prefix)"/opt/*/lib; do LIB_DIRS="$LIB_DIRS:$d"; done
+          echo "PKG_CONFIG_PATH=$PKG_DIRS" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIB_DIRS" >> "$GITHUB_ENV"
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
