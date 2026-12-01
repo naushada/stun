@@ -38,13 +38,15 @@ jobs:
           brew install cmake pkg-config libevent openssl@3 lua sofia-sip ortp
           # Expose keg-only and opt-* packages to pkg-config and the linker.
           PKG_DIRS="$(brew --prefix)/lib/pkgconfig"
-          LINK_FLAGS=""
+          LINK_FLAGS="-L$(brew --prefix)/lib"
           for d in "$(brew --prefix)"/opt/*/lib; do
             PKG_DIRS="$PKG_DIRS:$d/pkgconfig"
             LINK_FLAGS="$LINK_FLAGS -L$d"
           done
           echo "PKG_CONFIG_PATH=$PKG_DIRS" >> "$GITHUB_ENV"
           echo "BREW_LINK_FLAGS=$LINK_FLAGS" >> "$GITHUB_ENV"
+          echo "--- pkg-config --libs ortp ---"; pkg-config --libs ortp
+          echo "--- libortp location ---"; find "$(brew --prefix)" -name 'libortp*.dylib' 2>/dev/null | head
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
