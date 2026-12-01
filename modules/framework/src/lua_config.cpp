@@ -1,8 +1,12 @@
 #include "lua_config.h"
 
+// Lua headers are C; wrap them so C++ gets C linkage. (Debian/Ubuntu's
+// luaconf.h normally emits extern "C" via LUA_API, but not on every release.)
+extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
 #include <lualib.h>
+}
 
 #include <memory>
 

@@ -4,7 +4,11 @@ pkg_check_modules(LIBEVENT REQUIRED IMPORTED_TARGET libevent)
 pkg_check_modules(LIBEVENT_OPENSSL REQUIRED IMPORTED_TARGET libevent_openssl)
 pkg_check_modules(LIBSSL REQUIRED IMPORTED_TARGET libssl)
 pkg_check_modules(LIBCRYPTO REQUIRED IMPORTED_TARGET libcrypto)
-pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua5.4)
+# Lua's pkg-config name differs: lua5.4 on Debian/Ubuntu, lua on Homebrew/macOS.
+pkg_check_modules(LUA IMPORTED_TARGET lua5.4)
+if(NOT LUA_FOUND)
+    pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua)
+endif()
 
 add_library(framework src/byte_order.cpp src/event_loop.cpp src/udp_socket.cpp src/crypto.cpp src/tcp.cpp src/tls.cpp src/lua_config.cpp)
 target_include_directories(framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
