@@ -140,11 +140,13 @@ Two sockets, two NAT mappings:
 - **Media** — the RTP socket is a *different* socket with its own mapping, so its
   reflexive address must be discovered by the media layer itself. STUN must run
   on the very RTP socket (`MediaSession::rtp_socket()`), not a throwaway socket,
-  because NAT maps per-socket. `call()` queries `stun_server` from that socket
-  and advertises the returned `IP:port` in the SDP offer, falling back to
-  `media_addr` on failure.
+  because NAT maps per-socket. When `stun_enabled` is true, `call()` queries
+  `stun_server` from that socket and advertises the returned `IP:port`; when
+  disabled (the default), it advertises `media_addr` and relies on a server-side
+  relay (e.g. Kamailio + rtpengine) to rewrite the SDP and hairpin media.
 - **Symmetric NAT** — STUN alone cannot traverse it; media must go through a TURN
-  relay (not yet wired; needs the `turn` client).
+  relay or a server-side media relay such as rtpengine (not yet wired client-side;
+  needs the `turn` client).
 
 ## 7. Configuration
 
@@ -154,8 +156,9 @@ Lua config (like `turn.lua`), e.g. `sip.lua`:
 return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
-    media_addr = "127.0.0.1",              -- SDP c= fallback for local media
-    stun_server = "stun.example.com:3478", -- media reflexive address (STUN)
+    media_addr = "127.0.0.1",              -- SDP c= advertised for local media
+    stun_enabled = false,                  -- true = query the media reflexive address
+    stun_server = "stun.example.com:3478", -- STUN server used when stun_enabled
     turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
 }
 ```

@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
     config.local_url = cfg.string("local_url").value_or("");
     config.media_addr = cfg.string("media_addr").value_or("127.0.0.1");
     config.stun_server = cfg.string("stun_server").value_or("");
+    config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);
 
     if (config.from.empty() || config.registrar.empty()) {
         SIP_LOG_ERROR("sip", "config requires 'from' and 'registrar'");

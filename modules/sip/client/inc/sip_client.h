@@ -14,6 +14,7 @@ struct Config {
     std::string local_url;  // UA local URL (e.g. "sip:alice@127.0.0.1:5090"); empty = default
     std::string media_addr; // SDP connection address for local media; empty = "127.0.0.1"
     std::string stun_server; // STUN server "host:port" for media reflexive addr; empty = none
+    bool stun_enabled = false; // query the media reflexive address via STUN
 };
 
 struct SipClientImpl;  // opaque

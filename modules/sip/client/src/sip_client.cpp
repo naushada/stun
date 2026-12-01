@@ -179,14 +179,15 @@ bool SipClient::call(const std::string& to) {
     sip::media::MediaSession media(0);
     if (!media.valid()) return false;
 
-    // Advertise the media endpoint. Prefer the reflexive (STUN) address of the
-    // RTP socket; fall back to the configured media_addr (or loopback).
+    // Advertise the media endpoint. When STUN is enabled, prefer the reflexive
+    // address of the RTP socket; otherwise use the configured media_addr (which
+    // an rtpengine/Kamailio setup rewrites in the SDP).
     std::string offer_addr = impl_->config.media_addr.empty()
                                  ? "127.0.0.1"
                                  : impl_->config.media_addr;
     int offer_port = media.local_port();
 
-    if (!impl_->config.stun_server.empty()) {
+    if (impl_->config.stun_enabled && !impl_->config.stun_server.empty()) {
         stun::client::Server server =
             stun::client::parse_server(impl_->config.stun_server, "3478");
         auto reflexive = stun::client::query_reflexive_address_from(
