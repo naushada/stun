@@ -40,6 +40,7 @@ struct EventLoop::Impl {
     };
     struct TimerEntry {
         struct event* ev = nullptr;
+        int handle = 0;
         std::function<void()> cb;
     };
 
@@ -47,6 +48,7 @@ struct EventLoop::Impl {
     // handed to libevent remain valid for the entry's lifetime.
     std::map<int, ReadEntry> reads;
     std::list<TimerEntry> timers;
+    int next_timer_handle = 1;
 
     explicit Impl() {
         base = event_base_new();
@@ -98,9 +100,10 @@ void EventLoop::remove_read(int fd) {
     impl_->reads.erase(it);
 }
 
-void EventLoop::add_timer(std::chrono::milliseconds interval, std::function<void()> callback) {
+int EventLoop::add_timer(std::chrono::milliseconds interval, std::function<void()> callback) {
     impl_->timers.emplace_back();
     Impl::TimerEntry& entry = impl_->timers.back();
+    entry.handle = impl_->next_timer_handle++;
     entry.cb = std::move(callback);
     entry.ev = event_new(impl_->base, -1, EV_TIMEOUT | EV_PERSIST, timer_trampoline, &entry.cb);
     if (!entry.ev) {
@@ -115,6 +118,19 @@ void EventLoop::add_timer(std::chrono::milliseconds interval, std::function<void
         event_free(entry.ev);
         impl_->timers.pop_back();
         throw std::runtime_error("event_add failed");
+    }
+    return entry.handle;
+}
+
+void EventLoop::remove_timer(int handle) {
+    for (auto it = impl_->timers.begin(); it != impl_->timers.end(); ++it) {
+        if (it->handle != handle) continue;
+        if (it->ev) {
+            event_del(it->ev);
+            event_free(it->ev);
+        }
+        impl_->timers.erase(it);
+        return;
     }
 }
 

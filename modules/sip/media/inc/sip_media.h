@@ -33,6 +33,11 @@ public:
     // Receive an RTP payload (blocking). Returns bytes received, or -1.
     int receive(uint8_t* data, size_t max_len);
 
+    // Receive an RTP payload without waiting. Returns bytes received, 0 if no
+    // packet was available, or -1 on error. Use this from an event-loop callback
+    // so a missing packet never blocks the loop.
+    int try_receive(uint8_t* data, size_t max_len);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

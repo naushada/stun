@@ -112,4 +112,12 @@ int MediaSession::receive(uint8_t* data, size_t max_len) {
     return 0;
 }
 
+int MediaSession::try_receive(uint8_t* data, size_t max_len) {
+    if (!impl_->session) return -1;
+    int have_more = 0;
+    int n = rtp_session_recv_with_ts(impl_->session, data, static_cast<int>(max_len),
+                                     impl_->recv_ts++, &have_more);
+    return n > 0 ? n : 0;
+}
+
 }  // namespace sip::media

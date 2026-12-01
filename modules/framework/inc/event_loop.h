@@ -27,8 +27,12 @@ public:
     // Remove the read event for `fd` (safe to call when none is registered).
     void remove_read(int fd);
 
-    // Register a periodic timer; `callback` fires every `interval`.
-    void add_timer(std::chrono::milliseconds interval, std::function<void()> callback);
+    // Register a periodic timer; `callback` fires every `interval`. Returns a
+    // non-zero handle to pass to remove_timer() to cancel it.
+    int add_timer(std::chrono::milliseconds interval, std::function<void()> callback);
+
+    // Cancel a timer previously added with add_timer(). No-op for unknown handles.
+    void remove_timer(int handle);
 
     // Run the loop until stop() is called or SIGINT/SIGTERM is received.
     void run();

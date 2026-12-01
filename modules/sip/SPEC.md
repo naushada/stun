@@ -153,6 +153,24 @@ The only shared state is the SDP string, plus two one-direction calls:
 - The data path is: mic → linear PCM → `linear_to_ulaw` → `MediaSession::send()`
   → RTP → … → `receive()` → `ulaw_to_linear` → linear PCM → speaker.
 
+## 5.4 MediaWorker (active object)
+
+- The media loop runs on its **own thread** (an active object), so a blocked RTP
+  receive can never stall Sofia-SIP signalling.
+- The signalling thread drives it via `start()`/`stop()`, delivered to the media
+  thread over a `socketpair(AF_UNIX, SOCK_DGRAM)` command channel (`Start`/`Stop`/
+  `Shutdown`). The media thread watches the RTP socket *and* the command channel
+  on one `framework::EventLoop` (libevent), plus a 20 ms timer for the send
+  cadence:
+  - `add_read(rtp_socket)` → `MediaSession::try_receive()` → decode → playback.
+  - `add_read(cmd_socket)` → Start/Stop/Shutdown.
+  - `add_timer(20 ms)` → capture → encode → `send()`.
+- `MediaSession::try_receive()` is a single non-blocking receive for use from an
+  event-loop callback; `EventLoop::remove_timer(handle)` cancels the send timer
+  on Stop.
+- Audio endpoints are pluggable: `"null"` (silence/discard) for headless tests,
+  or a device name for real capture/playback.
+
 ## 6. NAT traversal
 
 Two sockets, two NAT mappings:
@@ -199,9 +217,9 @@ return {
 3. **Call signalling** — INVITE/ACK/BYE + MESSAGE. ✓ done (SDP is media, phase 4)
 4. **Media (oRTP)** — RTP/RTCP media session (`sip_media`), SDP offer/answer
    (`sip_sdp`), STUN reflexive address for media, UAS incoming-call handling
-   (`answer()`), G.711 codec, and WAV + miniaudio capture/playback (`sip_audio`)
-   are done; TURN relay for symmetric NAT and wiring the audio loop into the call
-   remain.
+   (`answer()`), G.711 codec, WAV + miniaudio capture/playback (`sip_audio`), and
+   the MediaWorker active object (`sip_media_worker`) are done; TURN relay for
+   symmetric NAT and wiring the MediaWorker into `call()`/`answer()` remain.
 
 ## 9. Testing & build
 

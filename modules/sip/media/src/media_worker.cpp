@@ -1,0 +1,189 @@
+#include "media_worker.h"
+
+#include "audio_device.h"
+#include "event_loop.h"
+#include "g711.h"
+#include "sip_media.h"
+
+#include "log.h"
+
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <thread>
+
+namespace sip::media {
+
+namespace {
+
+// Commands sent from the signalling thread to the media thread.
+enum Command : uint8_t {
+    kStart = 1,
+    kStop = 2,
+    kShutdown = 3,
+};
+
+constexpr std::size_t kFramesPerPacket = 160;  // 20 ms of 8 kHz PCMU
+constexpr auto kSendInterval = std::chrono::milliseconds(20);
+
+}  // namespace
+
+struct MediaWorker::Impl {
+    // Command channel: signalling writes send_fd, the media thread reads recv_fd.
+    int cmd_send_fd = -1;
+    int cmd_recv_fd = -1;
+
+    // Media/audio configuration (set on the signalling thread before start()).
+    std::unique_ptr<MediaSession> session;
+    std::string mic_device = "null";
+    std::string speaker_device = "null";
+
+    // Thread + lifecycle.
+    std::thread thread;
+    std::atomic<bool> running{false};
+
+    // Stats (media thread writes, signalling thread reads).
+    std::atomic<std::size_t> sent{0};
+    std::atomic<std::size_t> received{0};
+
+    // Owned by the media thread only.
+    std::unique_ptr<sip::audio::AudioCapture> capture;
+    std::unique_ptr<sip::audio::AudioPlayback> playback;
+    int timer_handle = 0;
+
+    void run() {
+        framework::EventLoop loop;
+        loop.add_read(cmd_recv_fd, [this, &loop](int) { handle_command(loop); });
+        loop.run();
+    }
+
+    void handle_command(framework::EventLoop& loop) {
+        uint8_t cmd = 0;
+        if (::recv(cmd_recv_fd, &cmd, sizeof(cmd), 0) != sizeof(cmd)) return;
+        switch (cmd) {
+            case kStart: start_loop(loop); break;
+            case kStop: stop_loop(loop); break;
+            case kShutdown: loop.stop(); break;
+            default: break;
+        }
+    }
+
+    void start_loop(framework::EventLoop& loop) {
+        if (running.load() || !session || !session->valid()) return;
+
+        capture = std::make_unique<sip::audio::AudioCapture>(mic_device);
+        playback = std::make_unique<sip::audio::AudioPlayback>(speaker_device);
+
+        loop.add_read(session->rtp_socket(), [this](int) { on_rtp(); });
+        timer_handle = loop.add_timer(kSendInterval, [this] { on_tick(); });
+        running.store(true);
+    }
+
+    void stop_loop(framework::EventLoop& loop) {
+        if (!running.load()) return;
+        running.store(false);
+        if (timer_handle != 0) {
+            loop.remove_timer(timer_handle);
+            timer_handle = 0;
+        }
+        if (session) loop.remove_read(session->rtp_socket());
+        capture.reset();
+        playback.reset();
+    }
+
+    // Capture -> u-law encode -> send (driven by the 20 ms timer).
+    void on_tick() {
+        if (!running.load()) return;
+        int16_t pcm[kFramesPerPacket];
+        const std::size_t n = capture ? capture->read(pcm, kFramesPerPacket) : 0;
+        if (n == 0) return;
+        uint8_t ulaw[kFramesPerPacket];
+        sip::audio::linear_to_ulaw(pcm, ulaw, n);
+        if (session->send(ulaw, n) > 0) sent.fetch_add(1);
+    }
+
+    // Receive -> u-law decode -> play (driven by RTP socket readability).
+    void on_rtp() {
+        if (!running.load()) return;
+        uint8_t ulaw[2048];
+        const int n = session->try_receive(ulaw, sizeof(ulaw));
+        if (n <= 0) return;
+        int16_t pcm[2048];
+        sip::audio::ulaw_to_linear(ulaw, pcm, static_cast<std::size_t>(n));
+        if (playback) playback->write(pcm, static_cast<std::size_t>(n));
+        received.fetch_add(1);
+    }
+};
+
+MediaWorker::MediaWorker() : impl_(std::make_unique<Impl>()) {
+    int fds[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) != 0) {
+        SIP_LOG_ERROR("sip", "MediaWorker: socketpair failed");
+        return;
+    }
+    impl_->cmd_send_fd = fds[0];
+    impl_->cmd_recv_fd = fds[1];
+    impl_->thread = std::thread([this] { impl_->run(); });
+}
+
+MediaWorker::~MediaWorker() {
+    if (impl_->cmd_send_fd >= 0) {
+        const uint8_t cmd = kShutdown;
+        ::send(impl_->cmd_send_fd, &cmd, 1, 0);
+    }
+    if (impl_->thread.joinable()) impl_->thread.join();
+    if (impl_->cmd_send_fd >= 0) ::close(impl_->cmd_send_fd);
+    if (impl_->cmd_recv_fd >= 0) ::close(impl_->cmd_recv_fd);
+}
+
+bool MediaWorker::valid() const {
+    return impl_->cmd_send_fd >= 0 && impl_->cmd_recv_fd >= 0 &&
+           impl_->thread.joinable();
+}
+
+void MediaWorker::set_audio(const std::string& mic_device,
+                            const std::string& speaker_device) {
+    impl_->mic_device = mic_device;
+    impl_->speaker_device = speaker_device;
+}
+
+bool MediaWorker::set_media(int local_port, const std::string& remote_addr,
+                            int remote_port) {
+    impl_->session = std::make_unique<MediaSession>(local_port);
+    if (!impl_->session->valid()) return false;
+    impl_->session->set_remote(remote_addr, remote_port);
+    return true;
+}
+
+bool MediaWorker::start() {
+    if (!valid()) return false;
+    if (!impl_->session || !impl_->session->valid()) return false;
+    if (impl_->running.load()) return true;
+    const uint8_t cmd = kStart;
+    ::send(impl_->cmd_send_fd, &cmd, 1, 0);
+    return true;
+}
+
+void MediaWorker::stop() {
+    if (!valid() || !impl_->running.load()) return;
+    const uint8_t cmd = kStop;
+    ::send(impl_->cmd_send_fd, &cmd, 1, 0);
+}
+
+bool MediaWorker::running() const {
+    return impl_->running.load();
+}
+
+std::size_t MediaWorker::packets_sent() const {
+    return impl_->sent.load();
+}
+
+std::size_t MediaWorker::packets_received() const {
+    return impl_->received.load();
+}
+
+}  // namespace sip::media
