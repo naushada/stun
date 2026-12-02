@@ -209,6 +209,45 @@ On the server, `journalctl -u kamailio -f` should show the REGISTER and a 200 OK
 
 ---
 
+## Verification log
+
+Captured with `log_level = { sip = "debug" }` in `sip.lua`, client in serve
+mode (`./scripts/run.sh sip -a serve`) against Kamailio 6.1.6 on the VPS. The
+logger emits one JSON object per line; the `message` field carries the
+direction, the full SIP text, and the same bytes as hex — replay a captured
+message with:
+
+```bash
+jq -r 'select(.message|startswith("SIP IN text="))|.message' client.log |
+  head -1 | sed 's/.* hex=//' | xxd -r -p > replay.sip
+```
+
+Initial registration:
+
+```json
+{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP OUT REGISTER target=sip:alice@217.217.253.235 from=sip:alice@example.com contact=(nua) expires=3600"}
+{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP IN text=SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.3.247.97:60033;rport=26123;received=103.102.95.253;branch=z9hG4bKB7cj130Be5BZg\r\nFrom: <sip:alice@example.com>;tag=B70vUy2pUXg0j\r\nTo: <sip:alice@217.217.253.235>;tag=bf8638324618dc61059d4c604476fea1.dafd3876\r\nCall-ID: 2ccc5a09-68c5-1240-bcab-fabf6c30c311\r\nCSeq: 1001296367 REGISTER\r\nContact: <sip:103.102.95.253:27226>;expires=3057\r\nContact: <sip:103.102.95.253:26123>;expires=3600\r\nServer: kamailio (6.1.6 (x86_64/linux))\r\nContent-Length: 0\r\n\r\n hex=5349502f322e3020323030204f4b0d0a566961..."}
+{"timestamp":"2026-12-02T07:31:05Z","level":"notice","module":"sip","message":"registered (200)"}
+```
+
+The registrar's view confirms the binding:
+
+```
+$ kamcmd ul.dump
+AoR: alice
+  Contact: sip:103.102.95.253:26123  expires 3600
+  User-Agent: sofia-sip/1.12.11devel
+```
+
+Subsequent refreshes appear as further REGISTER responses. Because the client
+runs behind the container NAT, each refresh arrives from a new source port, so
+the registrar lists several bindings until they expire; running the client
+with host networking (or on the VPS itself) keeps one stable contact.
+The hex field is truncated above for readability — full captures are in the
+client log.
+
+---
+
 ## Phase B — registration auth (MariaDB + auth_db)
 
 Adds digest auth so only known subscribers register. **Requires the sip-client to
