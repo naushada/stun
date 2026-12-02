@@ -203,6 +203,9 @@ Lua config (like `turn.lua`), e.g. `sip.lua`:
 return {
     registrar = "sip:example.com",        -- or "sip:user@example.com"
     from = "sip:alice@example.com",
+    -- local_url = "sip:alice@192.0.2.1:5090", -- explicit local bind (overrides below)
+    local_interface = "",                  -- optional: bind this interface's IPv4 address
+    local_port = 5090,                     -- local bind port when the host is derived
     media_addr = "127.0.0.1",              -- SDP c= advertised for local media
     audio_device = "null",                 -- "null" = silence/discard; else a device
     register_refresh_ms = 3600000,         -- re-REGISTER interval (milliseconds)
@@ -211,6 +214,12 @@ return {
     turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
 }
 ```
+
+`local_url` is optional: when empty, the local bind host is derived at startup —
+from `local_interface` (an interface name resolved via `getifaddrs()`) when set,
+otherwise from the address the kernel routes to `registrar` (a UDP `connect()` +
+`getsockname()`), so DHCP address changes need no per-machine config.
+`local_port` sets the bind port in that case.
 
 CLI: `sip-client [-c sip.lua] -a <action> [-t <uri>] [-b <text>]`; `sip.lua` is the
 default config and `serve` the default action.

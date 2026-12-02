@@ -1,5 +1,6 @@
 #include "sip_client.h"
 
+#include "local_addr.h"
 #include "media_worker.h"
 #include "sdp.h"
 #include "sip_media.h"
@@ -18,6 +19,7 @@
 #include <sofia-sip/su_wait.h>
 #include <sofia-sip/url.h>
 
+#include <optional>
 #include <utility>
 
 namespace sip::client {
@@ -49,6 +51,46 @@ struct SipClientImpl {
 };
 
 namespace {
+
+// Strip scheme, userinfo, and any ";params?query#fragment" from a SIP(S) URI,
+// leaving "host[:port]", then parse it into a host/port pair.
+std::optional<stun::client::Server> registrar_server(const std::string& registrar,
+                                                     const std::string& default_port) {
+    std::string s = registrar;
+    if (s.rfind("sip:", 0) == 0) {
+        s = s.substr(4);
+    } else if (s.rfind("sips:", 0) == 0) {
+        s = s.substr(5);
+    }
+    const auto at = s.rfind('@');
+    if (at != std::string::npos) s = s.substr(at + 1);
+    for (const char cut : {';', '?', '#'}) {
+        const auto pos = s.find(cut);
+        if (pos != std::string::npos) s = s.substr(0, pos);
+    }
+    if (s.empty()) return std::nullopt;
+    return stun::client::parse_server(s, default_port);
+}
+
+// User part ("alice" in "sip:alice@example.com"), or "" when absent.
+std::string aor_user(const std::string& aor) {
+    std::size_t start = 0;
+    if (aor.rfind("sip:", 0) == 0) start = 4;
+    else if (aor.rfind("sips:", 0) == 0) start = 5;
+    const auto at = aor.find('@', start);
+    if (at == std::string::npos) return "";
+    return aor.substr(start, at - start);
+}
+
+// Build the local bind URL from a resolved host, reusing the AoR's userinfo.
+std::string make_local_url(const Config& config, const std::string& host) {
+    std::string url = "sip:";
+    const std::string user = aor_user(config.from);
+    if (!user.empty()) url += user + "@";
+    url += host;
+    url += ":" + std::to_string(config.local_port);
+    return url;
+}
 
 // In serve mode, answer an incoming call: parse the offer, set up media, build
 // the SDP answer, reply 200 OK, and start the media loop.
@@ -197,9 +239,34 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
     if (!impl_->root) return;
 
     // Bind the UA to a concrete local URL (avoids wildcard *:5060 and the
-    // automatic outbound/NAT detection that comes with it).
-    if (!impl_->config.local_url.empty())
-        impl_->url = url_make(impl_->home, impl_->config.local_url.c_str());
+    // automatic outbound/NAT detection that comes with it). The host comes from
+    // the explicit local_url when set, otherwise from the named interface or —
+    // by default — the address the kernel routes to the registrar, so it follows
+    // DHCP changes without per-machine config.
+    std::string local_url = impl_->config.local_url;
+    if (local_url.empty()) {
+        std::optional<std::string> host;
+        if (!impl_->config.local_interface.empty()) {
+            host = interface_ipv4(impl_->config.local_interface);
+            if (!host)
+                SIP_LOG_WARNING("sip", "interface '%s' has no IPv4 address",
+                                impl_->config.local_interface.c_str());
+        } else {
+            const auto server = registrar_server(impl_->config.registrar, "5060");
+            if (server) {
+                host = local_address_for(server->host, server->port);
+                if (!host)
+                    SIP_LOG_WARNING("sip", "could not resolve local address toward %s",
+                                    impl_->config.registrar.c_str());
+            } else {
+                SIP_LOG_WARNING("sip", "could not parse registrar '%s'",
+                                impl_->config.registrar.c_str());
+            }
+        }
+        if (host) local_url = make_local_url(impl_->config, *host);
+    }
+    if (!local_url.empty())
+        impl_->url = url_make(impl_->home, local_url.c_str());
 
     if (impl_->url)
         impl_->nua = nua_create(impl_->root, callback,

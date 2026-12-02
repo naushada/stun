@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the STUN client (default) or server inside the container.
+# Run a STUN/TURN/SIP binary inside the container (default: STUN client).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +15,8 @@ case "$mode" in
     exec podman run --rm -p 3478:3478/udp -p 3478:3478/tcp -p 5349:5349/tcp sofia:latest ./build/turn-server "${@:2}"
     ;;
   sip)
-    exec podman run --rm sofia:latest ./build/sip-client "${@:2}"
+    # Mount the host sip.lua read-only so config edits apply without a rebuild.
+    exec podman run --rm -v "$PWD/sip.lua:/app/sip.lua:ro" sofia:latest ./build/sip-client "${@:2}"
     ;;
   *)
     echo "usage: $0 [client|server|turn|sip] [args...]" >&2

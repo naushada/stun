@@ -1,3 +1,4 @@
+#include "local_addr.h"
 #include "sip_client.h"
 
 #include <chrono>
@@ -19,8 +20,8 @@ int failures = 0;
 
 void test_construct_destroy() {
     sip::client::Config config;
-    config.from = "sip:alice@example.com";
-    config.registrar = "sip:example.com";
+    config.from = "sip:alice@127.0.0.1";
+    config.registrar = "sip:127.0.0.1";  // loopback: exercises host auto-derivation
 
     {
         sip::client::SipClient client(std::move(config));
@@ -62,11 +63,32 @@ void test_answer_incoming_call() {
     CHECK(answered);
 }
 
+void test_interface_ipv4() {
+    // A bogus interface has no address.
+    CHECK(!sip::client::interface_ipv4("__no_such_interface__").has_value());
+
+    // The loopback interface is named "lo" on Linux and "lo0" on macOS; require
+    // at least one to resolve to 127.0.0.1.
+    const auto lo = sip::client::interface_ipv4("lo");
+    const auto lo0 = sip::client::interface_ipv4("lo0");
+    CHECK((lo && *lo == "127.0.0.1") || (lo0 && *lo0 == "127.0.0.1"));
+}
+
+void test_local_address_for() {
+    // Connecting a UDP socket to loopback and reading getsockname() must yield
+    // 127.0.0.1 on every platform.
+    const auto ip = sip::client::local_address_for("127.0.0.1", "5060");
+    CHECK(ip.has_value());
+    if (ip) CHECK(*ip == "127.0.0.1");
+}
+
 }  // namespace
 
 int main() {
     test_construct_destroy();
     test_answer_incoming_call();
+    test_interface_ipv4();
+    test_local_address_for();
 
     if (failures == 0) {
         std::printf("All sip client tests passed.\n");
