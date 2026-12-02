@@ -20,12 +20,16 @@ void TcpConnection::read_trampoline(struct bufferevent* bev, void* ctx) {
     if (len == 0) return;
     std::vector<uint8_t> buf(len);
     evbuffer_remove(input, buf.data(), len);
-    if (self->read_cb_) self->read_cb_(*self, buf.data(), buf.size());
+    // Copy the callback: it may erase (and destroy) `self` while running.
+    auto cb = self->read_cb_;
+    if (cb) cb(*self, buf.data(), buf.size());
 }
 
 void TcpConnection::event_trampoline(struct bufferevent*, short events, void* ctx) {
     auto* self = static_cast<TcpConnection*>(ctx);
-    if (self->event_cb_) self->event_cb_(*self, events);
+    // Copy the callback: it may erase (and destroy) `self` while running.
+    auto cb = self->event_cb_;
+    if (cb) cb(*self, events);
 }
 
 TcpConnection::TcpConnection(struct event_base* base, evutil_socket_t fd) {
@@ -88,7 +92,8 @@ bool TcpConnection::valid() const {
 void TcpListener::accept_trampoline(struct evconnlistener*, evutil_socket_t fd,
                                     struct sockaddr* addr, int len, void* ctx) {
     auto* self = static_cast<TcpListener*>(ctx);
-    if (self->accept_cb_) self->accept_cb_(fd, addr, static_cast<socklen_t>(len));
+    auto cb = self->accept_cb_;  // copy: callback may destroy the listener
+    if (cb) cb(fd, addr, static_cast<socklen_t>(len));
 }
 
 TcpListener::TcpListener(struct event_base* base, uint16_t port, int backlog) {

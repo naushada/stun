@@ -133,6 +133,25 @@ void test_allocation_channels() {
     CHECK(alloc.peer_for_channel(0x4001) == nullptr);
 }
 
+void test_channel_expiry() {
+    using clock = std::chrono::steady_clock;
+    auto now = clock::now();
+    stun::turn::Allocation alloc;
+    stun::Endpoint peer{"192.0.2.9", 40001};
+
+    CHECK(alloc.bind_channel(0x4000, peer, now, std::chrono::seconds(300)));
+    CHECK(alloc.channel_active(0x4000, now));
+    CHECK(alloc.active_channel_for_peer(peer, now).has_value());
+
+    const auto after = now + std::chrono::seconds(stun::turn::kDefaultChannelLifetime + 1);
+    CHECK(!alloc.channel_active(0x4000, after));
+    CHECK(!alloc.active_channel_for_peer(peer, after).has_value());
+
+    alloc.prune_expired_permissions(after);
+    CHECK(alloc.peer_for_channel(0x4000) == nullptr);
+    CHECK(alloc.channel_for_peer(peer) == std::nullopt);
+}
+
 void test_allocation_expiry() {
     using clock = std::chrono::steady_clock;
     auto now = clock::now();
@@ -152,6 +171,7 @@ int main() {
     test_channel_data();
     test_allocation_permissions();
     test_allocation_channels();
+    test_channel_expiry();
     test_allocation_expiry();
 
     if (failures == 0) {

@@ -19,6 +19,7 @@
 #include <sofia-sip/su_wait.h>
 #include <sofia-sip/url.h>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -113,10 +114,11 @@ void answer_incoming_call(SipClientImpl* impl) {
     const std::string answer_sdp = sip::sdp::build_offer(answer_addr, local_port);
 
     if (impl->incoming_handle) {
-        sip_payload_t* payload = sip_payload_format(impl->home, "%s", answer_sdp.c_str());
+        // SIPTAG_PAYLOAD_STR copies the body into Sofia's own home; allocating
+        // in the long-lived client home would leak once per incoming call.
         nua_respond(impl->incoming_handle, SIP_200_OK,
                     SIPTAG_CONTENT_TYPE_STR("application/sdp"),
-                    SIPTAG_PAYLOAD(payload), TAG_NULL());
+                    SIPTAG_PAYLOAD_STR(answer_sdp.c_str()), TAG_NULL());
     }
 
     worker->start();
@@ -131,8 +133,9 @@ void send_register(SipClientImpl* impl) {
     if (!impl->handle) return;
     const char* from = impl->config.from.c_str();
     const char* registrar = impl->config.registrar.c_str();
-    const std::string expires =
-        std::to_string(impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
+    const long long expires_s =
+        std::max<long long>(1, impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
+    const std::string expires = std::to_string(expires_s);
     if (impl->config.contact.empty()) {
         nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
                      SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
@@ -212,14 +215,14 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
 
 // Determine the address + port to advertise for `media` in SDP: the STUN-queried
 // reflexive address when enabled, otherwise the configured media_addr.
-std::pair<std::string, int> advertise_endpoint(const Config& config,
-                                               sip::media::MediaSession& media) {
+std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
+                                               int rtp_socket) {
     std::string addr = config.media_addr.empty() ? "127.0.0.1" : config.media_addr;
-    int port = media.local_port();
+    int port = local_port;
     if (config.stun_enabled && !config.stun_server.empty()) {
         stun::client::Server server = stun::client::parse_server(config.stun_server, "3478");
         auto reflexive = stun::client::query_reflexive_address_from(
-            media.rtp_socket(), server.host, server.port);
+            rtp_socket, server.host, server.port);
         if (reflexive) {
             addr = reflexive->address;
             port = reflexive->port;
@@ -352,9 +355,9 @@ bool SipClient::message(const std::string& to, const std::string& body) {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
-    sip_payload_t* payload = sip_payload_format(impl_->home, "%s", body.c_str());
     nua_message(impl_->handle, SIPTAG_TO_STR(to.c_str()),
-                SIPTAG_CONTENT_TYPE_STR("text/plain"), SIPTAG_PAYLOAD(payload), TAG_NULL());
+                SIPTAG_CONTENT_TYPE_STR("text/plain"),
+                SIPTAG_PAYLOAD_STR(body.c_str()), TAG_NULL());
     return run_until(nua_r_message);
 }
 
@@ -367,10 +370,9 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
     if (offer.empty()) {
         nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
     } else {
-        sip_payload_t* payload = sip_payload_format(impl_->home, "%s", offer.c_str());
         nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()),
                    SIPTAG_CONTENT_TYPE_STR("application/sdp"),
-                   SIPTAG_PAYLOAD(payload), TAG_NULL());
+                   SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
     }
     return run_until(nua_r_invite);
 }
@@ -384,10 +386,13 @@ bool SipClient::bye() {
 bool SipClient::call(const std::string& to) {
     // Create a local RTP session on an ephemeral port; the SDP offer advertises
     // its endpoint, and the peer's answer tells us where to send media.
-    sip::media::MediaSession media(0);
+    sip::media::MediaWorker media;
     if (!media.valid()) return false;
+    media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
+    if (!media.set_media(0, "", 0)) return false;
 
-    auto [offer_addr, offer_port] = advertise_endpoint(impl_->config, media);
+    auto [offer_addr, offer_port] =
+        advertise_endpoint(impl_->config, media.local_port(), media.rtp_socket());
     const std::string offer = sip::sdp::build_offer(offer_addr, offer_port);
 
     impl_->answer_sdp.clear();
@@ -397,13 +402,16 @@ bool SipClient::call(const std::string& to) {
     int remote_port = 0;
     if (sip::sdp::parse_answer(impl_->answer_sdp, remote_addr, remote_port)) {
         media.set_remote(remote_addr, remote_port);
+        media.start();
         SIP_LOG_NOTICE("sip", "media negotiated: rtp %s:%d", remote_addr.c_str(),
                         remote_port);
     } else {
         SIP_LOG_WARNING("sip", "no SDP answer; media not set up");
     }
 
-    return bye();
+    const bool released = bye();
+    media.stop();
+    return released;
 }
 
 bool SipClient::answer(std::chrono::milliseconds timeout) {
@@ -421,39 +429,48 @@ bool SipClient::answer(std::chrono::milliseconds timeout) {
     }
 
     // Set up local media from the caller's SDP offer.
-    sip::media::MediaSession media(0);
+    sip::media::MediaWorker media;
     if (!media.valid()) {
         if (impl_->incoming_handle)
             nua_respond(impl_->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
         return false;
     }
+    media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
 
     std::string remote_addr;
     int remote_port = 0;
     if (sip::sdp::parse_answer(impl_->incoming_offer, remote_addr, remote_port)) {
-        media.set_remote(remote_addr, remote_port);
         SIP_LOG_NOTICE("sip", "media remote: rtp %s:%d", remote_addr.c_str(), remote_port);
     } else {
         SIP_LOG_WARNING("sip", "INVITE has no SDP offer");
     }
+    if (!media.set_media(0, remote_addr, remote_port)) {
+        if (impl_->incoming_handle)
+            nua_respond(impl_->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
+        return false;
+    }
 
-    auto [answer_addr, answer_port] = advertise_endpoint(impl_->config, media);
+    auto [answer_addr, answer_port] =
+        advertise_endpoint(impl_->config, media.local_port(), media.rtp_socket());
     const std::string answer_sdp = sip::sdp::build_offer(answer_addr, answer_port);
 
     if (impl_->incoming_handle) {
-        sip_payload_t* payload = sip_payload_format(impl_->home, "%s", answer_sdp.c_str());
         nua_respond(impl_->incoming_handle, SIP_200_OK,
                     SIPTAG_CONTENT_TYPE_STR("application/sdp"),
-                    SIPTAG_PAYLOAD(payload), TAG_NULL());
+                    SIPTAG_PAYLOAD_STR(answer_sdp.c_str()), TAG_NULL());
         SIP_LOG_NOTICE("sip", "answered incoming call (rtp %s:%d)", answer_addr.c_str(),
                        answer_port);
     }
 
+    media.start();
+
     // Run until the peer sends BYE (or the timeout expires).
     if (!wait_for(impl_->incoming_bye, timeout)) {
         SIP_LOG_WARNING("sip", "call not released (no BYE)");
+        media.stop();
         return false;
     }
+    media.stop();
     return true;
 }
 
@@ -470,8 +487,11 @@ bool SipClient::serve() {
 
     su_timer_t* timer = su_timer_create(su_root_task(impl_->root), 0);
     if (timer) {
+        // Refresh at ~80% of the registration lifetime, not exactly at expiry.
+        const long long interval =
+            std::max<long long>(1, static_cast<long long>(impl_->config.register_refresh_ms) * 4 / 5);
         su_timer_set_interval(timer, re_register_cb, impl_.get(),
-                              static_cast<su_duration_t>(impl_->config.register_refresh_ms));
+                              static_cast<su_duration_t>(interval));
         impl_->register_timer = timer;
     }
 

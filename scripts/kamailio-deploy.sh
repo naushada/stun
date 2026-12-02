@@ -12,7 +12,8 @@ target="${1:-/opt/sip}"
 mkdir -p "$target/kamailio"
 
 cat > "$target/kamailio/Dockerfile" <<'DOCKERFILE'
-FROM kamailio/kamailio-ci:latest   # pin a version tag once verified
+# Pin a version tag once verified.
+FROM kamailio/kamailio-ci:latest
 COPY kamailio.cfg /etc/kamailio/kamailio.cfg
 EXPOSE 5060/udp 5060/tcp
 ENTRYPOINT ["kamailio"]

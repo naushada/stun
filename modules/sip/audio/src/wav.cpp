@@ -97,6 +97,8 @@ bool read_wav(const std::string& path, std::vector<int16_t>& samples) {
     while (pos + 8 <= b.size()) {
         std::string id = chunk_id(pos);
         uint32_t size = get_u32le(&b[pos + 4]);
+        // Never trust the declared chunk size: reject chunks that run past EOF.
+        if (size > b.size() - pos - 8) break;
         const uint8_t* payload = &b[pos + 8];
         if (id == "fmt ") {
             if (size < 16) return false;

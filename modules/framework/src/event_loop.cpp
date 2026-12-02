@@ -134,11 +134,15 @@ void EventLoop::remove_timer(int handle) {
     }
 }
 
-void EventLoop::run() {
-    struct event* sigint = evsignal_new(impl_->base, SIGINT, signal_trampoline, impl_->base);
-    struct event* sigterm = evsignal_new(impl_->base, SIGTERM, signal_trampoline, impl_->base);
-    if (sigint) event_add(sigint, nullptr);
-    if (sigterm) event_add(sigterm, nullptr);
+void EventLoop::run(bool install_signal_handlers) {
+    struct event* sigint = nullptr;
+    struct event* sigterm = nullptr;
+    if (install_signal_handlers) {
+        sigint = evsignal_new(impl_->base, SIGINT, signal_trampoline, impl_->base);
+        sigterm = evsignal_new(impl_->base, SIGTERM, signal_trampoline, impl_->base);
+        if (sigint) event_add(sigint, nullptr);
+        if (sigterm) event_add(sigterm, nullptr);
+    }
 
     event_base_dispatch(impl_->base);
 

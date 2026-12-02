@@ -55,9 +55,10 @@ std::optional<std::vector<uint8_t>> await_response(int fd,
     ssize_t n = -1;
 
     framework::EventLoop loop;
+    framework::UdpSocket sock = framework::UdpSocket::borrow(fd);
     loop.add_read(fd, [&](int) {
-        n = ::recvfrom(fd, buffer.data(), buffer.size(), 0,
-                       reinterpret_cast<sockaddr*>(&from), &from_len);
+        n = sock.receive_from(reinterpret_cast<sockaddr*>(&from), &from_len,
+                              buffer.data(), buffer.size());
         loop.stop();
     });
     loop.run_for(timeout);
@@ -91,9 +92,14 @@ std::optional<Endpoint> parse_binding_response(const std::vector<uint8_t>& data,
                        static_cast<unsigned>(response.type));
         return std::nullopt;
     }
-    auto endpoint = mapped_address(response);
-    if (!endpoint) STUN_LOG_ERROR("client", "binding response has no mapped address");
-    return endpoint;
+    try {
+        auto endpoint = mapped_address(response);
+        if (!endpoint) STUN_LOG_ERROR("client", "binding response has no mapped address");
+        return endpoint;
+    } catch (const std::exception& e) {
+        STUN_LOG_ERROR("client", "mapped address decode failed: %s", e.what());
+        return std::nullopt;
+    }
 }
 
 // Send a Binding request from `fd` to `peer_addr`, await and parse the response.
@@ -103,7 +109,8 @@ std::optional<Endpoint> query_from_socket(int fd, const sockaddr* peer_addr,
     Message request = make_binding_request();
     std::vector<uint8_t> packet = request.encode();
 
-    if (::sendto(fd, packet.data(), packet.size(), 0, peer_addr, peer_len) < 0) {
+    framework::UdpSocket sock = framework::UdpSocket::borrow(fd);
+    if (sock.send_to(peer_addr, peer_len, packet.data(), packet.size()) < 0) {
         STUN_LOG_ERROR("client", "send failed");
         return std::nullopt;
     }
@@ -156,6 +163,10 @@ std::optional<Endpoint> query_reflexive_address(const std::string& host,
     const sockaddr* peer_addr = nullptr;
     socklen_t peer_len = 0;
     framework::UdpSocket sock = connect_socket(res, &peer_addr, &peer_len);
+    if (!sock.valid() || peer_addr == nullptr) {
+        freeaddrinfo(res);
+        return std::nullopt;
+    }
 
     // Copy the peer address before freeing the addrinfo list.
     sockaddr_storage peer{};
@@ -163,8 +174,6 @@ std::optional<Endpoint> query_reflexive_address(const std::string& host,
     if (plen > sizeof(peer)) plen = sizeof(peer);
     std::memcpy(&peer, peer_addr, plen);
     freeaddrinfo(res);
-
-    if (!sock.valid()) return std::nullopt;
 
     auto endpoint = query_from_socket(sock.fd(), reinterpret_cast<const sockaddr*>(&peer),
                                       plen, timeout);
@@ -181,13 +190,31 @@ std::optional<Endpoint> query_reflexive_address_from(int socket_fd,
                                                      const std::string& port,
                                                      std::chrono::milliseconds timeout) {
     addrinfo* res = nullptr;
-    if (!resolve_udp(host, port, &res)) return std::nullopt;
+    if (!resolve_udp(host, port, &res) || res == nullptr) return std::nullopt;
 
-    // Copy the first resolved peer address before freeing the addrinfo list.
+    // Prefer a resolved address whose family matches the supplied socket:
+    // sending an IPv6 peer address from an IPv4 RTP socket always fails.
+    sockaddr_storage local{};
+    socklen_t local_len = sizeof(local);
+    int family = AF_UNSPEC;
+    framework::UdpSocket sock = framework::UdpSocket::borrow(socket_fd);
+    if (sock.local_address(reinterpret_cast<sockaddr*>(&local), &local_len))
+        family = local.ss_family;
+
+    const addrinfo* chosen = nullptr;
+    for (const addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
+        if (family == AF_UNSPEC || ai->ai_family == family) {
+            chosen = ai;
+            break;
+        }
+    }
+    if (chosen == nullptr) chosen = res;
+
+    // Copy the peer address before freeing the addrinfo list.
     sockaddr_storage peer{};
-    socklen_t plen = res->ai_addrlen;
+    socklen_t plen = chosen->ai_addrlen;
     if (plen > sizeof(peer)) plen = sizeof(peer);
-    std::memcpy(&peer, res->ai_addr, plen);
+    std::memcpy(&peer, chosen->ai_addr, plen);
     freeaddrinfo(res);
 
     auto endpoint = query_from_socket(socket_fd, reinterpret_cast<const sockaddr*>(&peer),

@@ -13,6 +13,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -42,10 +43,16 @@ Message make_connection_attempt_indication(const Endpoint& peer);
 // A time-limited nonce store (RFC 8489 §9.2).
 class NonceStore {
 public:
+    // Hard cap so unauthenticated request floods cannot grow the store without
+    // bound. When full, expired nonces are pruned and then the oldest entries
+    // are evicted (clients simply re-challenge).
+    static constexpr std::size_t kMaxNonces = 4096;
+
     explicit NonceStore(std::chrono::seconds lifetime = std::chrono::seconds(3600));
     std::string issue(std::chrono::steady_clock::time_point now);
     bool validate(const std::string& nonce, std::chrono::steady_clock::time_point now);
     void prune(std::chrono::steady_clock::time_point now);
+    std::size_t size() const { return nonces_.size(); }
 
 private:
     std::chrono::seconds lifetime_;
@@ -109,6 +116,13 @@ public:
     // Run the event loop until an unrecoverable error; returns an exit code.
     int run();
 
+    // Bind, run the loop for at most `timeout` (zero = until stopped), then
+    // return. Used by tests and embedders.
+    int run_for(std::chrono::milliseconds timeout);
+
+    // The actual bound client-facing UDP port (after run()/run_for() bound it).
+    uint16_t bound_port() const { return bound_port_.load(); }
+
 private:
     struct ClientAddr {
         sockaddr_storage addr{};
@@ -130,6 +144,8 @@ private:
     std::map<int, std::string> relay_fd_to_client_;           // relay fd -> client_key
     std::map<std::string, ClientConn> client_conns_;          // client_key -> client connection
     std::map<std::string, ClientAddr> peer_addrs_;            // addr_key -> peer sockaddr
+    bool authenticated_request_ = false;  // current request passed MESSAGE-INTEGRITY
+    std::atomic<uint16_t> bound_port_{0};
 
     framework::EventLoop loop_;
 
@@ -144,6 +160,7 @@ private:
     std::optional<Message> authenticate(const Message& msg);
     void expire_allocations();
     void remove_allocation(const std::string& client_key);
+    void prune_peer_addrs();
     framework::UdpSocket create_relay_socket();
 
     void handle_client_readable();

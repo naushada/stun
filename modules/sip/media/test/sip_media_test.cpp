@@ -17,9 +17,9 @@ int failures = 0;
 
 void test_rtp_roundtrip() {
     std::fprintf(stderr, "step: create a\n");
-    sip::media::MediaSession a(40000);
+    sip::media::MediaSession a(0);  // ephemeral: no fixed-port collisions
     std::fprintf(stderr, "step: a valid=%d port=%d\n", a.valid(), a.local_port());
-    sip::media::MediaSession b(40001);
+    sip::media::MediaSession b(0);
     std::fprintf(stderr, "step: b valid=%d port=%d\n", b.valid(), b.local_port());
 
     std::fprintf(stderr, "step: set remote\n");

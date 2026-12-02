@@ -40,10 +40,7 @@ struct MediaSession::Impl {
 MediaSession::MediaSession(int local_port) : impl_(std::make_unique<Impl>()) {
     ortp_acquire();
     impl_->session = rtp_session_new(RTP_SESSION_SENDRECV);
-    if (!impl_->session) {
-        ortp_release();
-        return;
-    }
+    if (!impl_->session) return;  // destructor releases the one reference
 
     // Manual mode: no oRTP scheduler thread. Receive is non-blocking and the
     // wrapper below adds a bounded poll so it reads as a blocking call.

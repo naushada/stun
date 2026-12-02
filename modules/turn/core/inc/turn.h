@@ -42,6 +42,7 @@ constexpr uint16_t kChannelMax = 0x7FFF;
 // Default lifetimes (RFC 8656 Section 6.2).
 constexpr uint32_t kDefaultAllocationLifetime = 600;
 constexpr uint32_t kDefaultPermissionLifetime = 300;
+constexpr uint32_t kDefaultChannelLifetime    = 600;
 constexpr uint32_t kMaxLifetime               = 3600;
 
 // --- REQUESTED-TRANSPORT (0x0019) -------------------------------------------
@@ -102,6 +103,7 @@ struct Allocation {
     std::map<std::string, std::chrono::steady_clock::time_point> permissions;  // ip_key -> expiry
     std::map<uint16_t, std::string> channels;                                  // channel -> addr_key
     std::map<std::string, uint16_t> peer_channels;                             // addr_key -> channel
+    std::map<uint16_t, std::chrono::steady_clock::time_point> channel_expiry;  // channel -> expiry
 
     // True if the peer's IP has an unexpired permission.
     bool permitted(const Endpoint& peer, std::chrono::steady_clock::time_point now) const;
@@ -111,21 +113,28 @@ struct Allocation {
                         std::chrono::seconds lifetime);
 
     // Bind a channel to a peer's full transport address, also installing an
-    // implied permission for the peer's IP. Returns false if the channel or the
-    // peer is already bound to something else.
+    // implied permission for the peer's IP and a 10-minute binding lifetime.
+    // Returns false if the channel or the peer is already bound to something
+    // else.
     bool bind_channel(uint16_t channel, const Endpoint& peer,
                       std::chrono::steady_clock::time_point now,
                       std::chrono::seconds permission_lifetime);
 
-    // Remove expired permissions (channel bindings live as long as the
-    // allocation and are not independently expired here).
+    // Remove expired permissions and channel bindings.
     void prune_expired_permissions(std::chrono::steady_clock::time_point now);
 
     // Peer transport address (addr_key) bound to a channel, or nullptr.
     const std::string* peer_for_channel(uint16_t channel) const;
 
+    // True if `channel` is bound and its binding has not expired.
+    bool channel_active(uint16_t channel, std::chrono::steady_clock::time_point now) const;
+
     // Channel bound to a peer's transport address, if any.
     std::optional<uint16_t> channel_for_peer(const Endpoint& peer) const;
+
+    // Active (unexpired) channel bound to a peer's transport address, if any.
+    std::optional<uint16_t> active_channel_for_peer(
+        const Endpoint& peer, std::chrono::steady_clock::time_point now) const;
 
     // True if the allocation has expired as of `now`.
     bool expired(std::chrono::steady_clock::time_point now) const;

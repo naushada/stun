@@ -20,15 +20,15 @@ int failures = 0;
 // Loopback: the worker's media thread sends RTP to a peer session and receives
 // RTP back, driven by start/stop commands from the test (signalling) thread.
 void test_media_worker_loopback() {
-    // Peer on 40100, sending to the worker's 40101.
-    sip::media::MediaSession peer(40100);
+    // Both sessions bind ephemeral ports: no fixed-port collisions in CI.
+    sip::media::MediaSession peer(0);
     CHECK(peer.valid());
-    peer.set_remote("127.0.0.1", 40101);
 
     sip::media::MediaWorker worker;
     CHECK(worker.valid());
     worker.set_audio("null", "null");
-    CHECK(worker.set_media(40101, "127.0.0.1", 40100));
+    CHECK(worker.set_media(0, "127.0.0.1", peer.local_port()));
+    peer.set_remote("127.0.0.1", worker.local_port());
 
     CHECK(worker.start());
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
