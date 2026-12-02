@@ -12,7 +12,9 @@ struct Config {
     std::string from;       // e.g. "sip:alice@example.com"
     std::string registrar;  // e.g. "sip:example.com"
     std::string contact;    // optional; empty = let Sofia-SIP choose (rport NATify)
-    std::string local_url;  // UA local URL (e.g. "sip:alice@127.0.0.1:5090"); empty = default
+    std::string local_url;  // explicit local URL; empty = derive from local_interface/registrar
+    std::string local_interface; // optional interface to bind (overrides auto-detect)
+    int local_port = 5090;   // local bind port when the host is derived (not local_url)
     std::string media_addr; // SDP connection address for local media; empty = "127.0.0.1"
     std::string stun_server; // STUN server "host:port" for media reflexive addr; empty = none
     bool stun_enabled = false; // query the media reflexive address via STUN

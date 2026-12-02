@@ -77,6 +77,8 @@ int main(int argc, char** argv) {
     config.registrar = cfg.string("registrar").value_or("");
     config.contact = cfg.string("contact").value_or("");
     config.local_url = cfg.string("local_url").value_or("");
+    config.local_interface = cfg.string("local_interface").value_or("");
+    config.local_port = static_cast<int>(cfg.integer("local_port").value_or(5090));
     config.media_addr = cfg.string("media_addr").value_or("127.0.0.1");
     config.stun_server = cfg.string("stun_server").value_or("");
     config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);

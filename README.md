@@ -109,18 +109,51 @@ podman build -f Dockerfile -t stun:latest .
 
 ## Running
 
-```bash
-# Query a STUN server (default: stun.l.google.com:19302)
-./scripts/run.sh client
+`run.sh` runs one of the binaries inside the container. The first argument picks
+the mode (default `client`):
 
-# Query a specific server
+| Mode | Command |
+|------|---------|
+| STUN client | `./scripts/run.sh client [stun-server]` |
+| STUN server | `./scripts/run.sh server` |
+| TURN relay | `./scripts/run.sh turn [port relay-addr]` |
+| SIP client | `./scripts/run.sh sip [sip-client args...]` |
+
+### STUN client / server
+
+```bash
+# Query a STUN server (default: stun.l.google.com:19302). This is the STUN
+# client's whole job: it prints the public (reflexive) host:port the server sees.
+./scripts/run.sh client
 ./scripts/run.sh client stun.l.google.com:19302
 
 # Run the local STUN server on udp/3478
 ./scripts/run.sh server
 ```
 
-The client prints the mapped address as `host:port`.
+### SIP client
+
+The SIP client reads its config from a Lua file (`sip.lua` is the default).
+`run.sh sip` bind-mounts the repo's `sip.lua` into the container read-only, so you
+can edit `registrar`/`from` live without rebuilding the image. It connects to the
+`registrar` set there — e.g. a Kamailio server (see
+[docs/kamailio-contabo-setup.md](docs/kamailio-contabo-setup.md)):
+
+```bash
+# One-shot REGISTER to the registrar in sip.lua (2xx on success)
+./scripts/run.sh sip -c sip.lua -a register
+
+# REGISTER, then run the auto-answer loop (incoming calls answered with media)
+./scripts/run.sh sip -c sip.lua -a serve
+
+# Send a text MESSAGE
+./scripts/run.sh sip -c sip.lua -a message -t sip:bob@example.com -b "hello"
+
+# Place a call (INVITE/ACK/BYE with media)
+./scripts/run.sh sip -c sip.lua -a call -t sip:bob@example.com
+```
+
+See [modules/sip/SPEC.md](modules/sip/SPEC.md) for the full config and action set.
 
 ## TURN relay
 
