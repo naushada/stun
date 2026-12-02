@@ -20,7 +20,9 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-latest
           - name: macos-arm64
-            os: macos-latest
+            # macOS 26 "tahoe" (current macos-latest) ships an ortp bottle with
+            # no linkable library; pin until that is fixed upstream.
+            os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,14 +47,9 @@ jobs:
           done
           echo "PKG_CONFIG_PATH=$PKG_DIRS" >> "$GITHUB_ENV"
           echo "BREW_LINK_FLAGS=$LINK_FLAGS" >> "$GITHUB_ENV"
-          echo "--- pkg-config --libs ortp ---"; pkg-config --libs ortp
-          echo "--- libortp location ---"; find "$(brew --prefix)" -name 'libortp*.dylib' 2>/dev/null | head
 
       - name: Configure
         run: |
-          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"
-          pkg-config --cflags --libs ortp
-          find "$(brew --prefix)" -name 'libortp*' 2>/dev/null | head
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_EXE_LINKER_FLAGS="${BREW_LINK_FLAGS}" \
                 -DCMAKE_SHARED_LINKER_FLAGS="${BREW_LINK_FLAGS}"
