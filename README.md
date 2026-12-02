@@ -22,36 +22,43 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 
 ```
 stun
+├── .github/workflows/    # CI (Linux + macOS build + test)
+│   └── build.yml
 ├── logging/              # leveled logging library (static lib stun_log)
-│   ├── inc/log.h
-│   ├── src/log.cpp
-│   ├── test/log_test.cpp
+│   ├── inc/  src/  test/
 │   └── CMakeLists.txt
-├── modules/stun/
-│   ├── core/             # shared message format (encode/decode, XOR-MAPPED-ADDRESS)
-│   │   ├── inc/stun.h
-│   │   ├── src/stun.cpp
-│   │   ├── test/core_test.cpp
+├── modules/
+│   ├── framework/        # shared utilities: event loop, sockets, TLS, crypto, Lua config
+│   │   ├── inc/  src/  test/
 │   │   └── CMakeLists.txt
-│   ├── client/           # Binding request + CLI
-│   │   ├── inc/stun_client.h
-│   │   ├── src/stun_client.cpp
-│   │   ├── src/main.cpp
-│   │   ├── test/client_test.cpp
-│   │   └── CMakeLists.txt
-│   └── server/           # Binding response + CLI
-│       ├── inc/stun_server.h
-│       ├── src/stun_server.cpp
-│       ├── src/main.cpp
-│       ├── test/server_test.cpp
-│       └── CMakeLists.txt
-├── thirdparty/           # appliance log shipping (chrony + syslog-ng)
+│   ├── stun/
+│   │   ├── core/         # message format (encode/decode, XOR-MAPPED-ADDRESS)
+│   │   ├── client/       # Binding request + CLI
+│   │   └── server/       # Binding response + CLI
+│   ├── turn/
+│   │   ├── SPEC.md
+│   │   ├── core/         # TURN message codecs + allocation state
+│   │   └── server/       # TURN relay + CLI
+│   └── sip/
+│       ├── SPEC.md
+│       ├── client/       # Sofia-SIP UA (REGISTER/MESSAGE/call/serve) + CLI
+│       ├── sdp/          # SDP offer/answer helpers
+│       ├── media/        # RTP/RTCP via oRTP + MediaWorker active object
+│       └── audio/        # G.711 codec + WAV/miniaudio capture-playback
+├── thirdparty/           # vendored miniaudio + appliance log shipping
+│   ├── miniaudio/        # vendored single-header audio backend
+│   ├── chrony/           # accurate time (appliance)
+│   ├── syslog-ng/        # log collection/forwarding
 │   ├── collect.sh
-│   ├── chrony/chrony.conf
-│   └── syslog-ng/
+│   └── README.md
+├── docs/                 # deployment guides
+│   └── kamailio-contabo-setup.md
 ├── scripts/
 │   ├── build.sh          # podman build
-│   └── run.sh            # podman run (client or server)
+│   ├── run.sh            # podman run (client|server|turn|sip)
+│   └── kamailio-deploy.sh # scaffold Kamailio on a VPS
+├── sip.lua               # default SIP client config
+├── turn.lua              # default TURN server config
 ├── Dockerfile
 └── CMakeLists.txt
 ```
@@ -183,9 +190,12 @@ cmake --build build -j
 ctest --test-dir build
 ```
 
-Targets: `stun-client`, `stun-server`, `turn-server`, and the `stun-core-test`,
-`stun-client-test`, `stun-server-test`, `stun-log-test`, `turn-core-test`,
-`turn-server-test` test binaries.
+Targets: `stun-client`, `stun-server`, `turn-server`, `sip-client`, and the
+`*-test` binaries registered with ctest (`stun-log-test`, `framework-crypto-test`,
+`framework-tcp-test`, `framework-lua-config-test`, `stun-core-test`,
+`stun-client-test`, `stun-server-test`, `turn-core-test`, `turn-server-test`,
+`sip-client-test`, `sdp-test`, `sip-media-test`, `sip-media-worker-test`,
+`audio-test`).
 
 ## License
 
