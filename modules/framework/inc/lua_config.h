@@ -16,6 +16,7 @@ namespace framework {
 class LuaConfig {
 public:
     using Value = std::variant<long long, double, std::string, bool>;
+    using StringTable = std::map<std::string, std::string>;
 
     // Parse a Lua file (it returns a table). A missing file yields an empty
     // config and returns true; a Lua error returns false and sets error().
@@ -30,11 +31,16 @@ public:
     std::optional<long long> integer(const std::string& key) const;
     std::optional<bool> boolean(const std::string& key) const;
 
+    // A nested table of string -> string (e.g. log_level = { sip = "debug" });
+    // empty when the key is absent or not such a table.
+    StringTable string_table(const std::string& key) const;
+
 private:
     bool parse(lua_State* L);
 
     std::string error_;
     std::map<std::string, Value> values_;
+    std::map<std::string, StringTable> tables_;
 };
 
 }  // namespace framework

@@ -6,6 +6,7 @@ add_library(sip_audio src/g711.cpp src/wav.cpp src/audio_device.cpp)
 target_include_directories(sip_audio PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/inc
     ${CMAKE_SOURCE_DIR}/thirdparty/miniaudio)
+target_link_libraries(sip_audio PUBLIC stun_log)
 
 if(APPLE)
     target_link_libraries(sip_audio PUBLIC

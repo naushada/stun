@@ -65,7 +65,12 @@ std::string format(const char* fmt, ...);
 // Parse a backend name: "stderr" (default), "syslog", "all".
 Backend parse_backend(std::string_view name);
 
-// Initialize from the STUN_LOG_BACKEND environment variable (default: stderr).
+// Parse a severity name ("debug", "info", "notice", ...); unknown -> Notice.
+Level parse_level(std::string_view name);
+
+// Initialize from the environment:
+//   STUN_LOG_BACKEND  stderr (default), syslog, all
+//   STUN_LOG_LEVEL    default severity threshold (default: notice)
 void init_from_env();
 
 }  // namespace logging

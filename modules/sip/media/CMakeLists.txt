@@ -2,10 +2,13 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ORTP REQUIRED IMPORTED_TARGET ortp)
 stun_sanitize_pc_target(PkgConfig::ORTP)
+# ortp.pc does not pull its logging dependency; the log bridge needs it.
+pkg_check_modules(BCTOOLBOX REQUIRED IMPORTED_TARGET bctoolbox)
+stun_sanitize_pc_target(PkgConfig::BCTOOLBOX)
 
 add_library(sip_media src/sip_media.cpp)
 target_include_directories(sip_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
-target_link_libraries(sip_media PUBLIC PkgConfig::ORTP)
+target_link_libraries(sip_media PUBLIC PkgConfig::ORTP PkgConfig::BCTOOLBOX stun_log)
 
 add_library(sip_media_worker src/media_worker.cpp)
 target_include_directories(sip_media_worker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)

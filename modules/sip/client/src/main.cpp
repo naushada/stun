@@ -86,6 +86,12 @@ int main(int argc, char** argv) {
     config.register_refresh_ms =
         static_cast<int>(cfg.integer("register_refresh_ms").value_or(3600000));
 
+    // Per-module log levels, e.g. log_level = { sip = "debug" }. "debug" on
+    // module "sip" logs every exchanged message as a JSON record (text + hex,
+    // replayable with xxd -r -p). Modules left out keep the global level.
+    for (const auto& [module, level] : cfg.string_table("log_level"))
+        logging::set_level(module, logging::parse_level(level));
+
     if (config.from.empty() || config.registrar.empty()) {
         SIP_LOG_ERROR("sip", "config requires 'from' and 'registrar'");
         return 1;

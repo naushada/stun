@@ -44,6 +44,7 @@ std::optional<LuaConfig::Value> extract_value(lua_State* L, int idx) {
 bool LuaConfig::load_file(const std::string& path) {
     error_.clear();
     values_.clear();
+    tables_.clear();
 
     LuaStatePtr L(luaL_newstate());
     if (!L) {
@@ -65,6 +66,7 @@ bool LuaConfig::load_file(const std::string& path) {
 bool LuaConfig::load_source(const std::string& name, const std::string& source) {
     error_.clear();
     values_.clear();
+    tables_.clear();
 
     LuaStatePtr L(luaL_newstate());
     if (!L) {
@@ -92,7 +94,21 @@ bool LuaConfig::parse(lua_State* L) {
     while (lua_next(L, -2) != 0) {
         if (lua_type(L, -2) == LUA_TSTRING) {
             const char* key = lua_tostring(L, -2);
-            if (auto v = extract_value(L, -1)) values_[key] = *v;
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                StringTable t;
+                lua_pushnil(L);
+                while (lua_next(L, -2) != 0) {
+                    if (lua_type(L, -2) == LUA_TSTRING &&
+                        lua_type(L, -1) == LUA_TSTRING) {
+                        const char* v = lua_tostring(L, -1);
+                        t[lua_tostring(L, -2)] = v;
+                    }
+                    lua_pop(L, 1);
+                }
+                tables_[key] = std::move(t);
+            } else if (auto v = extract_value(L, -1)) {
+                values_[key] = *v;
+            }
         }
         lua_pop(L, 1);  // pop value, keep key for the next iteration
     }
@@ -124,6 +140,11 @@ std::optional<bool> LuaConfig::boolean(const std::string& key) const {
     if (it == values_.end()) return std::nullopt;
     if (auto* b = std::get_if<bool>(&it->second)) return *b;
     return std::nullopt;
+}
+
+LuaConfig::StringTable LuaConfig::string_table(const std::string& key) const {
+    auto it = tables_.find(key);
+    return it == tables_.end() ? StringTable{} : it->second;
 }
 
 }  // namespace framework

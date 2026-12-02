@@ -8,6 +8,7 @@
 
 #include "audio_device.h"
 
+#include "log.h"
 #include "wav.h"  // kSampleRate / kChannels
 
 #include <algorithm>
@@ -23,6 +24,22 @@ namespace {
 constexpr std::size_t kBufferFrames = 8000;   // 1 s of 8 kHz mono
 constexpr auto kMaxWait = std::chrono::seconds(2);
 constexpr int kFrameBytes = kChannels * static_cast<int>(sizeof(int16_t));
+
+// miniaudio logs to its own callback interface; forward those records into the
+// shared JSON logger under module "audio".
+void ma_log_bridge(void* /*user*/, ma_uint32 level, const char* message) {
+    logging::Level mapped = logging::Level::Debug;
+    if (level == MA_LOG_LEVEL_INFO) mapped = logging::Level::Info;
+    else if (level == MA_LOG_LEVEL_WARNING) mapped = logging::Level::Warning;
+    else if (level == MA_LOG_LEVEL_ERROR) mapped = logging::Level::Error;
+    if (!logging::enabled(mapped, "audio")) return;
+    logging::log(mapped, "audio", "%s", message ? message : "");
+}
+
+void install_audio_log(ma_context* context) {
+    ma_log_register_callback(ma_context_get_log(context),
+                             ma_log_callback_init(ma_log_bridge, nullptr));
+}
 
 // The device callback fires on miniaudio's internal thread; we move samples
 // between it and the synchronous read()/write() via a PCM ring buffer.
@@ -82,6 +99,7 @@ AudioCapture::AudioCapture(const std::string& device) : impl_(std::make_unique<I
                         &impl_->context) != MA_SUCCESS)
         return;
     impl_->context_ok = true;
+    install_audio_log(&impl_->context);
 
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_s16;
@@ -161,6 +179,7 @@ AudioPlayback::AudioPlayback(const std::string& device) : impl_(std::make_unique
                         &impl_->context) != MA_SUCCESS)
         return;
     impl_->context_ok = true;
+    install_audio_log(&impl_->context);
 
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_s16;

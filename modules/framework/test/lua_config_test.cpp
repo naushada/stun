@@ -41,6 +41,26 @@ void test_parse() {
     CHECK(cfg.boolean("missing") == std::nullopt);
 }
 
+void test_string_table() {
+    framework::LuaConfig cfg;
+    bool ok = cfg.load_source("test", R"lua(
+        return {
+            log_level = { sip = "debug", stun = "notice" },
+            scalar = "x",
+        }
+    )lua");
+    CHECK(ok);
+
+    auto levels = cfg.string_table("log_level");
+    CHECK(levels.size() == 2);
+    CHECK(levels["sip"] == "debug");
+    CHECK(levels["stun"] == "notice");
+
+    // A scalar or a missing key is an empty table.
+    CHECK(cfg.string_table("scalar").empty());
+    CHECK(cfg.string_table("missing").empty());
+}
+
 void test_syntax_error() {
     framework::LuaConfig cfg;
     bool ok = cfg.load_source("test", "return { port = ");  // truncated
@@ -67,6 +87,7 @@ void test_not_a_table() {
 
 int main() {
     test_parse();
+    test_string_table();
     test_syntax_error();
     test_missing_file_is_nonfatal();
     test_not_a_table();

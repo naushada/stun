@@ -192,9 +192,23 @@ Backend parse_backend(std::string_view name) {
     return Backend::Stderr;
 }
 
+Level parse_level(std::string_view name) {
+    if (name == "debug") return Level::Debug;
+    if (name == "info") return Level::Info;
+    if (name == "notice") return Level::Notice;
+    if (name == "warning" || name == "warn") return Level::Warning;
+    if (name == "error") return Level::Error;
+    if (name == "critical" || name == "crit") return Level::Critical;
+    if (name == "alert") return Level::Alert;
+    if (name == "emergency" || name == "emerg") return Level::Emergency;
+    return Level::Notice;
+}
+
 void init_from_env() {
     const char* env = std::getenv("STUN_LOG_BACKEND");
     init(env ? parse_backend(env) : Backend::Stderr);
+    if (const char* level = std::getenv("STUN_LOG_LEVEL"))
+        set_default_level(parse_level(level));
 }
 
 }  // namespace logging

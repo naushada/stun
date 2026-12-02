@@ -1,5 +1,6 @@
 #include "sip_client.h"
 
+#include "crypto.h"
 #include "local_addr.h"
 #include "media_worker.h"
 #include "sdp.h"
@@ -8,9 +9,11 @@
 
 #include "log.h"
 
+#include <sofia-sip/msg.h>
 #include <sofia-sip/nua.h>
 #include <sofia-sip/nua_tag.h>
 #include <sofia-sip/sip.h>
+#include <sofia-sip/sip_header.h>
 #include <sofia-sip/sip_protos.h>
 #include <sofia-sip/sip_status.h>
 #include <sofia-sip/sip_tag.h>
@@ -22,6 +25,7 @@
 #include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace sip::client {
 
@@ -52,6 +56,45 @@ struct SipClientImpl {
 };
 
 namespace {
+
+// Log one exchanged SIP message (request or response) at debug level. The
+// shared logger emits single-line JSON, so the full text lands in the
+// "message" field and is searchable in Elasticsearch like the STUN logs.
+void log_message(const char* direction, msg_t* msg) {
+    size_t len = 0;
+    if (char* text = msg_as_string(msg_home(msg), msg, msg_object(msg), 0, &len)) {
+        // Text for reading, hex for replay (xxd -r -p).
+        const std::vector<uint8_t> bytes(text, text + len);
+        SIP_LOG_DEBUG("sip", "%s text=%s hex=%s", direction, text,
+                      framework::hex_encode(bytes).c_str());
+    }
+}
+
+void log_sip_message(nua_t* nua, const char* direction) {
+    if (!nua || !::logging::enabled(::logging::Level::Debug, "sip")) return;
+
+    // The callback only carries the parsed sip_t; the wire messages live in
+    // the saved event.
+    nua_saved_event_t saved[1];
+    if (nua_save_event(nua, saved) < 0) return;
+
+    const nua_event_data_t* data = nua_event_data(saved);
+    msg_t* msg = data ? data->e_msg : nullptr;
+    msg_t* request = nua_saved_event_request(saved);
+
+    // For a response event the saved event also holds the request it answers;
+    // that is the only place outgoing requests are visible.
+    if (request && request != msg) log_message("SIP OUT", request);
+
+    if (!msg) msg = request;
+    if (!msg) msg = nua_current_request(nua);
+    if (msg)
+        log_message(direction, msg);
+    else
+        SIP_LOG_DEBUG("sip", "%s (message unavailable)", direction);
+
+    nua_destroy_event(saved);
+}
 
 // Strip scheme, userinfo, and any ";params?query#fragment" from a SIP(S) URI,
 // leaving "host[:port]", then parse it into a host/port pair.
@@ -114,6 +157,8 @@ void answer_incoming_call(SipClientImpl* impl) {
     const std::string answer_sdp = sip::sdp::build_offer(answer_addr, local_port);
 
     if (impl->incoming_handle) {
+        SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE (sdp_bytes=%zu)",
+                      answer_sdp.size());
         // SIPTAG_PAYLOAD_STR copies the body into Sofia's own home; allocating
         // in the long-lived client home would leak once per incoming call.
         nua_respond(impl->incoming_handle, SIP_200_OK,
@@ -136,6 +181,14 @@ void send_register(SipClientImpl* impl) {
     const long long expires_s =
         std::max<long long>(1, impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
     const std::string expires = std::to_string(expires_s);
+
+    // nua does not surface outgoing requests, so log the parameters that make
+    // the request replayable/filterable next to the received text+hex records.
+    SIP_LOG_DEBUG("sip", "SIP OUT REGISTER target=%s from=%s contact=%s expires=%s",
+                  registrar, from,
+                  impl->config.contact.empty() ? "(nua)" : impl->config.contact.c_str(),
+                  expires.c_str());
+
     if (impl->config.contact.empty()) {
         nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
                      SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
@@ -154,10 +207,14 @@ void re_register_cb(su_root_magic_t*, su_timer_t*, su_timer_arg_t* arg) {
                    impl->config.register_refresh_ms);
 }
 
-void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nua*/,
+void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
               nua_magic_t* magic, nua_handle_t* nh, nua_hmagic_t* /*hmagic*/,
               sip_t const* sip_msg, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
+
+    // status 0 marks the outgoing request (nua reports it while it is in
+    // flight); everything else carries a received request or response.
+    log_sip_message(nua, status == 0 ? "SIP OUT" : "SIP IN");
 
     if (event == nua_i_invite) {
         // Incoming INVITE: capture the offer, then answer in serve mode or hand
@@ -196,6 +253,9 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* /*nu
     } else if (event == nua_r_register && impl->serve_mode) {
         SIP_LOG_NOTICE("sip", "registered (%d)", status);
     } else if (event == impl->expected_event) {
+        // nua invokes the callback with status 0 (and 1xx for INVITE) while the
+        // request is still in flight; only a final response completes the wait.
+        if (status < 200) return;
         impl->status = status;
         impl->done = true;
         if (event == nua_r_invite && status >= 200 && status < 300 && nh) {
@@ -355,6 +415,8 @@ bool SipClient::message(const std::string& to, const std::string& body) {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
+    SIP_LOG_DEBUG("sip", "SIP OUT MESSAGE target=%s body_bytes=%zu", to.c_str(),
+                  body.size());
     nua_message(impl_->handle, SIPTAG_TO_STR(to.c_str()),
                 SIPTAG_CONTENT_TYPE_STR("text/plain"),
                 SIPTAG_PAYLOAD_STR(body.c_str()), TAG_NULL());
@@ -367,6 +429,8 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
+    SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s offer_bytes=%zu", to.c_str(),
+                  offer.size());
     if (offer.empty()) {
         nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
     } else {

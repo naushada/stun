@@ -1,15 +1,58 @@
 #include "sip_media.h"
 
+#include "log.h"
+
 #include <ortp/ortp.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <thread>
 
 namespace sip::media {
 
 namespace {
+
+// oRTP logs through bctoolbox, outside our logging engine. Forward them as
+// JSON records under module "rtp", so log_level = { rtp = "debug" } controls
+// them exactly like the SIP/STUN modules.
+logging::Level map_ortp_level(int lev) {
+    switch (lev) {
+    case ORTP_FATAL: return logging::Level::Critical;
+    case ORTP_ERROR: return logging::Level::Error;
+    case ORTP_WARNING: return logging::Level::Warning;
+    case ORTP_MESSAGE: return logging::Level::Notice;
+    case ORTP_TRACE: return logging::Level::Info;
+    default: return logging::Level::Debug;
+    }
+}
+
+void ortp_log_bridge(const char* domain, OrtpLogLevel lev, const char* fmt,
+                     va_list args) {
+    const logging::Level level = map_ortp_level(lev);
+    if (!logging::enabled(level, "rtp")) return;
+
+    char buf[1024];
+    va_list copy;
+    va_copy(copy, args);
+    std::vsnprintf(buf, sizeof buf, fmt, copy);
+    va_end(copy);
+
+    // bctbx appends a newline; the JSON logger is line-oriented.
+    size_t len = std::strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) buf[--len] = '\0';
+
+    logging::log(level, "rtp", "[%s] %s", domain ? domain : "ortp", buf);
+}
+
+void install_ortp_log_bridge() {
+    ortp_set_log_handler(ortp_log_bridge);
+    ortp_set_log_level_mask(nullptr, ORTP_DEBUG | ORTP_TRACE | ORTP_MESSAGE |
+                                        ORTP_WARNING | ORTP_ERROR | ORTP_FATAL);
+}
 
 // oRTP's runtime is process-global: ortp_init()/ortp_exit() must happen once
 // for the whole process, not per session. Reference-count so the last live
@@ -19,6 +62,7 @@ std::atomic<int> g_ortp_refs{0};
 void ortp_acquire() {
     if (g_ortp_refs.fetch_add(1, std::memory_order_acq_rel) == 0) {
         ortp_init();
+        install_ortp_log_bridge();
     }
 }
 
