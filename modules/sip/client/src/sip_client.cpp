@@ -251,7 +251,9 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
         // Incoming MESSAGE: respond 200 OK.
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
     } else if (event == nua_r_register && impl->serve_mode) {
-        SIP_LOG_NOTICE("sip", "registered (%d)", status);
+        // 1xx responses (nua reports a 100 while the request is in flight) are
+        // not a completed registration.
+        if (status >= 200) SIP_LOG_NOTICE("sip", "registered (%d)", status);
     } else if (event == impl->expected_event) {
         // nua invokes the callback with status 0 (and 1xx for INVITE) while the
         // request is still in flight; only a final response completes the wait.
