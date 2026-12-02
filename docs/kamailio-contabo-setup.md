@@ -1,6 +1,6 @@
-# Kamailio on a Contabo VPS — deploy guide (microservices)
+# Kamailio on a Contabo VPS — deploy guide
 
-Purpose: run Kamailio as a SIP registrar/proxy in containers, in stages, so the
+Purpose: run Kamailio as a SIP registrar/proxy on the VPS, in stages, so the
 `sip-client` in this repo can REGISTER and (later) place calls against it.
 
 Staging matches the client's roadmap:
@@ -12,22 +12,27 @@ Staging matches the client's roadmap:
 | C — media | RTPEngine + NAT handling | later (media phase) |
 | D — TLS | SIPS via Let's Encrypt | later |
 
-Assumptions: Ubuntu 24.04 VPS, a public IPv4 (`VPS_IP` below), Docker Compose v2
-plugin, Kamailio 5.x config syntax.
+Assumptions: Ubuntu 24.04 (`noble`) VPS with a public IPv4 (`VPS_IP` below).
+
+Kamailio is installed from its own apt repository (`deb.kamailio.org`,
+`kamailio61` suite), not from Docker. There is no maintained official Kamailio
+image: `kamailio/kamailio-ci` is frozen at 5.5.2 and has no `latest` tag, so a
+`FROM kamailio/kamailio-ci:latest` build cannot resolve. Docker is used only for
+RTPEngine in phase C.
 
 ---
 
-## Phase 0 — OS + Docker
+## Phase 0 — OS base (+ Docker for phase C)
 
 ```bash
 # 1. Update and install base tooling
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y ca-certificates curl
+sudo apt install -y ca-certificates wget gpg
 
-# 2. Install Docker Engine + Compose plugin (official repo)
+# 2. Docker Engine + Compose plugin (phase C only — skip if not using RTPEngine)
 sudo install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-  -o /etc/apt/keyrings/docker.asc
+  | sudo tee /etc/apt/keyrings/docker.asc > /dev/null
 sudo chmod a+r /etc/apt/keyrings/docker.asc
 echo \
   "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
@@ -38,62 +43,59 @@ sudo apt update
 sudo apt install -y docker-ce docker-ce-cli containerd.io \
   docker-buildx-plugin docker-compose-plugin
 
-# 3. Run docker without sudo
-sudo usermod -aG docker "$USER" && newgrp docker
+# 3. Run docker without sudo ($SUDO_USER = the invoking account; plain $USER
+#    is "root" for the sudo'd command and would grant the wrong user)
+sudo usermod -aG docker "${SUDO_USER:-$USER}"
+newgrp docker     # or log out and back in
 
 # 4. Verify
 docker --version && docker compose version
 ```
 
-Firewall (ufw) — allow SSH first, then the SIP ports:
+Firewall: Contabo ships no OS firewall. If you enable `ufw`, allow SSH first,
+then the SIP ports (and port 80 before doing phase D):
 
 ```bash
 sudo ufw allow OpenSSH
 sudo ufw allow 5060/udp
 sudo ufw allow 5060/tcp
 sudo ufw allow 5061/tcp          # SIPS (phase D)
+sudo ufw allow 80/tcp            # Let's Encrypt HTTP-01 (phase D)
 sudo ufw allow 30000:40000/udp   # RTP range (phase C)
 sudo ufw enable
 sudo ufw status
 ```
 
-> Contabo ships no OS firewall by default; `ufw` above is the whole firewall.
-> Later phases reuse these rules, so open the full set now if you plan to reach
-> them.
-
 ---
 
 ## Phase A — minimal registrar (works with the current sip-client)
 
-Layout on the VPS:
-
-```
-/opt/sip/
-├── docker-compose.yml
-└── kamailio/
-    ├── Dockerfile
-    └── kamailio.cfg
-```
-
-Quick scaffold from the repo (writes the three files above):
+### Install Kamailio 6.1
 
 ```bash
-sudo bash scripts/kamailio-deploy.sh            # → /opt/sip (needs sudo for /opt)
-sudo bash scripts/kamailio-deploy.sh /opt/sip2  # custom target dir
+# 1. Repository signing key + apt source
+wget -O- https://deb.kamailio.org/kamailiodebkey.gpg \
+  | gpg --dearmor | sudo tee /usr/share/keyrings/kamailio.gpg > /dev/null
+echo 'deb [signed-by=/usr/share/keyrings/kamailio.gpg] http://deb.kamailio.org/kamailio61 noble main' \
+  | sudo tee /etc/apt/sources.list.d/kamailio61.list
+
+# 2. Install
+sudo apt update
+sudo apt install -y kamailio
+kamailio -v | head -1            # expect 6.1.x
 ```
 
-`/opt/sip/kamailio/Dockerfile`:
+### Install the config
 
-```dockerfile
-# Pin a version tag once you've verified it.
-FROM kamailio/kamailio-ci:latest
-COPY kamailio.cfg /etc/kamailio/kamailio.cfg
-EXPOSE 5060/udp 5060/tcp
-ENTRYPOINT ["kamailio"]
-CMD ["-DD", "-E", "-f", "/etc/kamailio/kamailio.cfg"]
+`scripts/kamailio-deploy.sh` does everything below in one step (copied to the
+VPS and run as root; it backs up an existing `/etc/kamailio/kamailio.cfg`):
+
+```bash
+scp scripts/kamailio-deploy.sh VPS_IP:/tmp/
+ssh VPS_IP 'sudo bash /tmp/kamailio-deploy.sh'
 ```
 
-`/opt/sip/kamailio/kamailio.cfg` — minimal no-auth registrar (in-memory location):
+Or by hand — `/etc/kamailio/kamailio.cfg`:
 
 ```
 #!KAMAILIO
@@ -108,6 +110,8 @@ loadmodule "pv.so"
 loadmodule "maxfwd.so"
 loadmodule "usrloc.so"
 loadmodule "registrar.so"
+loadmodule "textops.so"      # is_method(), has_totag()
+loadmodule "siputils.so"
 
 # In-memory location — no database. Switch to db_mode 2 in phase B.
 modparam("usrloc", "db_mode", 0)
@@ -167,29 +171,19 @@ route[RELAY] {
 }
 ```
 
-`/opt/sip/docker-compose.yml`:
-
-```yaml
-services:
-  kamailio:
-    build: ./kamailio
-    container_name: kamailio
-    network_mode: host          # advertises the real public IP in Via/Contact
-    restart: unless-stopped
-```
-
-> `network_mode: host` is deliberate: SIP is NAT-sensitive and Kamailio must
-> advertise the VPS public IP (not a Docker bridge address) in `Via`/`Record-Route`.
-> It also lets UDP keep the true source address. Bridge mode + `advertise=` is the
-> alternative if you need stricter isolation.
-
-Bring it up and watch logs:
+Validate, then start:
 
 ```bash
-cd /opt/sip
-docker compose up -d --build
-docker logs -f kamailio
+sudo cp /etc/kamailio/kamailio.cfg /etc/kamailio/kamailio.cfg.orig   # first time
+sudo kamailio -c -f /etc/kamailio/kamailio.cfg   # expect "config validation ... OK"
+sudo systemctl enable --now kamailio
+sudo systemctl status kamailio --no-pager
+sudo journalctl -u kamailio -f
 ```
+
+A missing `textops`/`siputils` module shows up as `command 'is_method' not
+found` (or `has_totag`) and Kamailio exits — the module list above is the
+minimum.
 
 ### Verify from the sip-client
 
@@ -199,7 +193,10 @@ Point the client's `registrar` at the VPS and REGISTER:
 -- sip.lua (client side)
 return {
     from      = "sip:alice@example.com",  -- no-auth: domain is not checked
-    registrar = "sip:VPS_IP",             -- e.g. sip:203.0.113.5
+    -- The user part is required: the client puts `registrar` verbatim in the
+    -- REGISTER To header, and Kamailio derives the AoR from To — a To with no
+    -- user part (e.g. "sip:203.0.113.5") makes save("location") fail.
+    registrar = "sip:alice@VPS_IP",       -- e.g. sip:alice@203.0.113.5
     local_port = 5090,
 }
 ```
@@ -208,7 +205,7 @@ return {
 sip-client -c sip.lua -a register     # expect "registered (200)" in its logs
 ```
 
-On the server, `docker logs kamailio` should show the REGISTER and a 200 OK.
+On the server, `journalctl -u kamailio -f` should show the REGISTER and a 200 OK.
 
 ---
 
@@ -217,31 +214,38 @@ On the server, `docker logs kamailio` should show the REGISTER and a 200 OK.
 Adds digest auth so only known subscribers register. **Requires the sip-client to
 implement digest auth first** (not done yet).
 
-Add to `/opt/sip/docker-compose.yml`:
+Install the DB and the MySQL modules, then create the database and user:
 
-```yaml
-  mariadb:
-    image: mariadb:11
-    container_name: kamailio-db
-    restart: unless-stopped
-    environment:
-      MARIADB_ROOT_PASSWORD: <root-password>
-      MARIADB_DATABASE: kamailio
-      MARIADB_USER: kamailio
-      MARIADB_PASSWORD: <kamailio-password>
-    ports:
-      - "127.0.0.1:3306:3306"     # loopback only: reachable by Kamailio (host net)
-    volumes:
-      - kamailio_db:/var/lib/mysql
+```bash
+sudo apt install -y mariadb-server kamailio-mysql-modules
+sudo mariadb -e "CREATE DATABASE kamailio;
+  CREATE USER 'kamailio'@'localhost' IDENTIFIED BY '<kamailio-password>';
+  GRANT ALL ON kamailio.* TO 'kamailio'@'localhost';"
+```
 
-volumes:
-  kamailio_db:
+`/etc/kamailio/kamctlrc` — uncomment and set:
+
+```
+DBENGINE=MYSQL
+DBHOST=localhost
+DBNAME=kamailio
+DBRWUSER=kamailio
+DBRWPW="<kamailio-password>"
+SIP_DOMAIN=example.com
+```
+
+Create the schema and a subscriber (`kamdbctl` connects as DB root, so run it
+with sudo to use MariaDB's unix_socket auth):
+
+```bash
+sudo kamdbctl create
+sudo kamctl add alice secret123
 ```
 
 Then in `kamailio.cfg`:
 
 ```
-#!define DBURL "mysql://kamailio:<kamailio-password>@127.0.0.1:3306/kamailio"
+#!define DBURL "mysql://kamailio:<kamailio-password>@localhost/kamailio"
 
 loadmodule "db_mysql.so"
 loadmodule "auth.so"
@@ -267,59 +271,65 @@ And gate REGISTER on auth:
     }
 ```
 
-Initialize the schema and add a subscriber:
-
-```bash
-docker exec -it kamailio kamdbctl create      # creates the kamailio tables
-docker exec -it kamailio kamctl add alice secret123
-```
-
-> `kamctl`/`kamdbctl` read `/etc/kamailio/kamctlrc` (DB engine, host, credentials,
-> `SIP_DOMAIN`). Mount your own `kamctlrc` into the container to set these
-> consistently with the `DBURL` above.
+Re-validate and restart (`kamailio -c`, `systemctl restart kamailio`).
 
 ---
 
 ## Phase C — media / NAT (RTPEngine + nathelper)
 
 For RTP to traverse NAT and for calls *back to* NAT'd clients. Needed only once
-media matters.
+media matters. RTPEngine runs in Docker (still maintained) on host networking.
 
-Add:
+`/opt/rtpengine/docker-compose.yml`:
 
 ```yaml
+services:
   rtpengine:
     image: sipwise/rtpengine:latest
     container_name: rtpengine
     network_mode: host
     restart: unless-stopped
-    command: ["rtpengine", "--interface=0.0.0.0", "--listen-ng=127.0.0.1:2223"]
+    # $VPS_IP must be the public address: rtpengine puts it in SDP c=/m= lines.
+    # Pin the port range so it matches the ufw rule above (both default to
+    # 30000-40000 today, but pinning keeps the two in sync if either changes).
+    command: ["rtpengine", "--interface=$VPS_IP", "--listen-ng=127.0.0.1:2223",
+              "--port-min=30000", "--port-max=40000"]
+```
+
+```bash
+cd /opt/rtpengine && docker compose up -d
 ```
 
 In `kamailio.cfg`: `loadmodule "rtpengine.so"`, `loadmodule "nathelper.so"`,
-`fix_nated_register()` in the REGISTER route, and an
-`rtpengine_manage()` in the media path (INVITE/200). RTP port range must match
-the `30000:40000/udp` ufw rule.
+`fix_nated_register()` in the REGISTER route, and an `rtpengine_manage()` in the
+media path (INVITE/200). `rtpengine.so` talks to `udp:127.0.0.1:2223` by default,
+which matches `--listen-ng`. The RTP port range must match the
+`30000:40000/udp` ufw rule.
 
 ---
 
 ## Phase D — TLS (SIPS)
 
 1. DNS `A` record for your SIP domain → `VPS_IP`.
-2. Certbot for a Let's Encrypt cert on the VPS.
-3. In Kamailio: `loadmodule "tls.so"`, `listen=tls:0.0.0.0:5061`, and point
-   `tls` at the cert/key paths (mount them into the container).
+2. `sudo ufw allow 80/tcp` (HTTP-01 challenge) and
+   `sudo apt install -y certbot`, then
+   `sudo certbot certonly --standalone -d sip.example.com`. Without port 80
+   open the challenge fails even though ufw looks configured.
+3. In `kamailio.cfg`: `loadmodule "tls.so"`, `listen=tls:0.0.0.0:5061`, and point
+   `tls` at the cert/key paths (`/etc/letsencrypt/live/sip.example.com/`).
 4. Client uses `sips:` URIs and validates the cert.
 
 ---
 
 ## Full install checklist
 
-- [ ] Docker Engine + Compose v2
-- [ ] `ufw`: SSH, 5060/udp, 5060/tcp, 5061/tcp, RTP range
-- [ ] Kamailio image + `kamailio.cfg` (phase A: no DB/auth)
+- [ ] Ubuntu 24.04, base tooling (`ca-certificates wget gpg`)
+- [ ] (C) Docker Engine + Compose v2
+- [ ] ufw (if enabled): SSH, 5060/udp, 5060/tcp, 5061/tcp, 80/tcp, RTP range
+- [ ] Kamailio 6.1 from `deb.kamailio.org` + `kamailio.cfg` (phase A: no DB/auth)
+- [ ] `kamailio -c` passes; service enabled and listening on 5060 udp/tcp
 - [ ] Verify `sip-client ... -a register` → 200 OK
-- [ ] (B) MariaDB container + `kamdbctl create` + `kamctl add`
+- [ ] (B) `mariadb-server` + `kamailio-mysql-modules`, `kamdbctl create`, `kamctl add`
 - [ ] (B) `auth`/`auth_db` in config + client digest auth
 - [ ] (C) RTPEngine container + `nathelper`/`rtpengine` in config
 - [ ] (D) DNS A record + certbot + `tls.so` + SIPS
