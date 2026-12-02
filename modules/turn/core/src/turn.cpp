@@ -47,6 +47,8 @@ std::optional<uint16_t> decode_channel_number(const std::vector<uint8_t>& value)
 }
 
 std::vector<uint8_t> ChannelData::encode() const {
+    if (data.size() > 0xFFFFu)
+        throw std::runtime_error("ChannelData payload too large");
     std::vector<uint8_t> out;
     out.reserve(4 + data.size());
     put_u16(out, channel);
@@ -60,6 +62,8 @@ ChannelData ChannelData::decode(const std::vector<uint8_t>& bytes) {
         throw std::runtime_error("ChannelData shorter than 4-byte header");
     uint16_t channel = get_u16(bytes.data());
     uint16_t length = get_u16(bytes.data() + 2);
+    if (channel < kChannelMin || channel > kChannelMax)
+        throw std::runtime_error("ChannelData has an invalid channel number");
     if (bytes.size() < 4 + static_cast<size_t>(length))
         throw std::runtime_error("ChannelData truncated");
     return ChannelData{channel, std::vector<uint8_t>(bytes.begin() + 4,
@@ -97,6 +101,7 @@ bool Allocation::bind_channel(uint16_t channel, const Endpoint& peer,
 
     channels[channel] = ak;
     peer_channels[ak] = channel;
+    channel_expiry[channel] = now + std::chrono::seconds(kDefaultChannelLifetime);
     add_permission(peer, now, permission_lifetime);  // channel implies permission
     return true;
 }
@@ -108,6 +113,18 @@ void Allocation::prune_expired_permissions(std::chrono::steady_clock::time_point
         else
             ++it;
     }
+    for (auto it = channel_expiry.begin(); it != channel_expiry.end();) {
+        if (it->second > now) {
+            ++it;
+            continue;
+        }
+        auto cit = channels.find(it->first);
+        if (cit != channels.end()) {
+            peer_channels.erase(cit->second);
+            channels.erase(cit);
+        }
+        it = channel_expiry.erase(it);
+    }
 }
 
 const std::string* Allocation::peer_for_channel(uint16_t channel) const {
@@ -115,10 +132,24 @@ const std::string* Allocation::peer_for_channel(uint16_t channel) const {
     return it == channels.end() ? nullptr : &it->second;
 }
 
+bool Allocation::channel_active(uint16_t channel,
+                                std::chrono::steady_clock::time_point now) const {
+    if (channels.find(channel) == channels.end()) return false;
+    auto it = channel_expiry.find(channel);
+    return it != channel_expiry.end() && it->second > now;
+}
+
 std::optional<uint16_t> Allocation::channel_for_peer(const Endpoint& peer) const {
     auto it = peer_channels.find(addr_key(peer));
     if (it == peer_channels.end()) return std::nullopt;
     return it->second;
+}
+
+std::optional<uint16_t> Allocation::active_channel_for_peer(
+    const Endpoint& peer, std::chrono::steady_clock::time_point now) const {
+    auto channel = channel_for_peer(peer);
+    if (!channel.has_value() || !channel_active(*channel, now)) return std::nullopt;
+    return channel;
 }
 
 bool Allocation::expired(std::chrono::steady_clock::time_point now) const {

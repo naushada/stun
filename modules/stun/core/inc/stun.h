@@ -66,6 +66,8 @@ using TransactionId = std::array<uint8_t, 12>;
 struct Attribute {
     uint16_t type = 0;
     std::vector<uint8_t> value;
+    // Offset of this attribute's header in Message::raw (set by decode()).
+    size_t raw_offset = 0;
 };
 
 // A STUN message: a 20-byte header followed by zero or more attributes.
@@ -74,6 +76,9 @@ struct Message {
     uint32_t magic_cookie = kMagicCookie;
     TransactionId transaction_id{};  // 96-bit transaction id
     std::vector<Attribute> attributes;
+    // Original wire bytes, set by decode(). Kept so MESSAGE-INTEGRITY can be
+    // verified over the exact bytes received (including padding bytes).
+    std::vector<uint8_t> raw;
 
     // Serialize to wire format (big-endian, 4-byte attribute padding).
     std::vector<uint8_t> encode() const;

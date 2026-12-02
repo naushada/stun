@@ -2,6 +2,7 @@
 #include "stream_framing.h"
 
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -103,6 +104,55 @@ void test_error_code_roundtrip() {
     CHECK(out2.reason == "Allocation Mismatch");
 }
 
+std::vector<uint8_t> from_hex(const std::string& hex) {
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return c - 'A' + 10;
+    };
+    std::vector<uint8_t> out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i + 1 < hex.size(); i += 2)
+        out.push_back(static_cast<uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1])));
+    return out;
+}
+
+// RFC 5769 test vectors: MESSAGE-INTEGRITY is computed over the header with
+// its length adjusted to include MI, plus the attributes preceding MI.
+void test_message_integrity_rfc5769() {
+    // §2.1 — short-term credentials; the message also carries a trailing
+    // FINGERPRINT, which must be excluded from the HMAC input.
+    stun::Message short_term = stun::Message::decode(from_hex(
+        "000100582112a442b7e7a701bc34d686fa87dfae"
+        "802200105354554e207465737420636c69656e74"
+        "002400046e0001ff"
+        "80290008932ff9b151263b36"
+        "000600096576746a3a68367659202020"
+        "000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2"
+        "80280004e57a3bcf"));
+    const std::vector<uint8_t> password = {'V', 'O', 'k', 'J', 'x', 'b', 'R', 'l',
+                                           '1', 'R', 'm', 'T', 'x', 'U', 'k', '/',
+                                           'W', 'v', 'J', 'x', 'B', 't'};
+    CHECK(stun::verify_message_integrity(short_term, password));
+
+    // Attributes after MESSAGE-INTEGRITY are not covered: tampering with the
+    // FINGERPRINT (the last 4 raw bytes) must not break verification.
+    short_term.raw.back() ^= 0xff;
+    CHECK(stun::verify_message_integrity(short_term, password));
+
+    // §2.4 — long-term credentials, keyed by MD5(username:realm:password).
+    stun::Message long_term = stun::Message::decode(from_hex(
+        "000100602112a44278ad3433c6ad72c029da412e"
+        "00060012e3839ee38388e383aae38383e382afe382b90000"
+        "0015001c662f2f3439396b39353464364f4c33346f4c39465354767936347341"
+        "0014000b6578616d706c652e6f726700"
+        "00080014f67024656dd64a3e02b8e0712e85c9a28ca89666"));
+    const std::string username =
+        "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9";
+    CHECK(stun::verify_message_integrity(
+        long_term, stun::message_integrity_key(username, "example.org", "TheMatrIX")));
+}
+
 void test_message_integrity() {
     std::vector<uint8_t> key = stun::message_integrity_key("user", "realm", "pass");
     CHECK(key.size() == 16);
@@ -179,6 +229,7 @@ int main() {
     test_type_encoding();
     test_error_code_roundtrip();
     test_message_integrity();
+    test_message_integrity_rfc5769();
     test_stream_framing();
 
     if (failures == 0) {

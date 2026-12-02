@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <random>
 #include <stdexcept>
 #include <utility>
 
@@ -39,17 +38,19 @@ std::array<uint8_t, 16> xor_mask(const TransactionId& id) {
 }  // namespace
 
 std::vector<uint8_t> Message::encode() const {
-    uint16_t length = 0;
+    size_t length = 0;
     for (const auto& attr : attributes) {
-        uint16_t padded = static_cast<uint16_t>(4 + attr.value.size());
-        padded = static_cast<uint16_t>((padded + 3) & ~uint16_t(3));
-        length = static_cast<uint16_t>(length + padded);
+        if (attr.value.size() > 0xFFFFu)
+            throw std::runtime_error("STUN attribute value too large");
+        length += (4 + attr.value.size() + 3) & ~size_t(3);
     }
+    if (length > 0xFFFFu)
+        throw std::runtime_error("STUN message too large for its 16-bit length field");
 
     std::vector<uint8_t> out;
     out.reserve(kHeaderSize + length);
     put_u16(out, type);
-    put_u16(out, length);
+    put_u16(out, static_cast<uint16_t>(length));
     put_u32(out, magic_cookie);
     out.insert(out.end(), transaction_id.begin(), transaction_id.end());
 
@@ -72,7 +73,10 @@ Message Message::decode(const std::vector<uint8_t>& bytes) {
     msg.type = get_u16(bytes.data());
     uint16_t length = get_u16(bytes.data() + 2);
     msg.magic_cookie = get_u32(bytes.data() + 4);
+    if (msg.magic_cookie != kMagicCookie)
+        throw std::runtime_error("STUN message has a bad magic cookie");
     std::copy_n(bytes.data() + 8, msg.transaction_id.size(), msg.transaction_id.begin());
+    msg.raw = bytes;
 
     size_t pos = kHeaderSize;
     size_t end = pos + length;
@@ -81,6 +85,7 @@ Message Message::decode(const std::vector<uint8_t>& bytes) {
 
     while (pos + 4 <= end) {
         Attribute attr;
+        attr.raw_offset = pos;
         attr.type = get_u16(bytes.data() + pos);
         uint16_t len = get_u16(bytes.data() + pos + 2);
         pos += 4;
@@ -187,11 +192,9 @@ ErrorCode decode_error_code(const std::vector<uint8_t>& value) {
 }
 
 TransactionId random_transaction_id() {
+    auto bytes = framework::random_bytes(sizeof(TransactionId));
     TransactionId id{};
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<int> dis(0, 255);
-    for (auto& b : id) b = static_cast<uint8_t>(dis(gen));
+    std::copy(bytes.begin(), bytes.end(), id.begin());
     return id;
 }
 
@@ -201,41 +204,56 @@ std::vector<uint8_t> message_integrity_key(const std::string& username,
     return framework::md5(username + ":" + realm + ":" + password);
 }
 
+namespace {
+
+// HMAC input for MESSAGE-INTEGRITY (RFC 8489 §14.5): the message header with
+// its length field adjusted to include the 24-byte MI attribute (4-byte header
+// + 20-byte value), followed by the attributes preceding MI. Attributes after
+// MI (e.g. FINGERPRINT) are excluded.
+std::vector<uint8_t> integrity_input(const Message& msg, size_t attr_count) {
+    std::vector<uint8_t> input;
+    if (!msg.raw.empty() && attr_count < msg.attributes.size()) {
+        // Verify over the exact bytes received: a sender may use non-zero
+        // padding, which re-encoding would silently change.
+        input.assign(msg.raw.begin(),
+                     msg.raw.begin() + msg.attributes[attr_count].raw_offset);
+    } else {
+        Message copy = msg;
+        copy.attributes.resize(attr_count);
+        input = copy.encode();
+    }
+
+    // The length field includes the 24-byte MI attribute (header + value).
+    uint16_t adjusted = static_cast<uint16_t>(input.size() - kHeaderSize + 24);
+    input[2] = static_cast<uint8_t>(adjusted >> 8);
+    input[3] = static_cast<uint8_t>(adjusted & 0xff);
+    return input;
+}
+
+}  // namespace
+
 void add_message_integrity(Message& msg, const std::vector<uint8_t>& key) {
     // Drop any existing MESSAGE-INTEGRITY so it can be recomputed cleanly.
     msg.attributes.erase(
         std::remove_if(msg.attributes.begin(), msg.attributes.end(),
                        [](const Attribute& a) { return a.type == kAttrMessageIntegrity; }),
         msg.attributes.end());
+    msg.raw.clear();  // recompute over canonical (zero-padded) encoding
 
-    // HMAC input = message bytes + the MESSAGE-INTEGRITY attribute header
-    // (type 0x0008, length 20); the 20-byte value itself is excluded.
-    std::vector<uint8_t> input = msg.encode();
-    input.push_back(0x00);
-    input.push_back(0x08);
-    input.push_back(0x00);
-    input.push_back(0x14);
-
+    std::vector<uint8_t> input = integrity_input(msg, msg.attributes.size());
     msg.add_attribute(kAttrMessageIntegrity, framework::hmac_sha1(key, input));
 }
 
 bool verify_message_integrity(const Message& msg, const std::vector<uint8_t>& key) {
-    const Attribute* mi = msg.find(kAttrMessageIntegrity);
-    if (mi == nullptr || mi->value.size() != 20) return false;
+    size_t mi_index = 0;
+    while (mi_index < msg.attributes.size() &&
+           msg.attributes[mi_index].type != kAttrMessageIntegrity)
+        ++mi_index;
+    if (mi_index == msg.attributes.size()) return false;
+    const Attribute& mi = msg.attributes[mi_index];
+    if (mi.value.size() != 20) return false;
 
-    Message copy = msg;
-    copy.attributes.erase(
-        std::remove_if(copy.attributes.begin(), copy.attributes.end(),
-                       [](const Attribute& a) { return a.type == kAttrMessageIntegrity; }),
-        copy.attributes.end());
-
-    std::vector<uint8_t> input = copy.encode();
-    input.push_back(0x00);
-    input.push_back(0x08);
-    input.push_back(0x00);
-    input.push_back(0x14);
-
-    return framework::hmac_sha1(key, input) == mi->value;
+    return framework::hmac_sha1(key, integrity_input(msg, mi_index)) == mi.value;
 }
 
 }  // namespace stun

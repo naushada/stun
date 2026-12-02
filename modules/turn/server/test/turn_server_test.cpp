@@ -1,8 +1,12 @@
 #include "turn_server.h"
 
+#include <arpa/inet.h>
+
 #include <chrono>
 #include <cstdio>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -181,6 +185,107 @@ void test_nonce_store() {
     CHECK(!store.validate(n, now + std::chrono::seconds(301)));
 }
 
+void test_nonce_store_cap() {
+    using clock = std::chrono::steady_clock;
+    auto now = clock::now();
+    stun::turn::server::NonceStore store(std::chrono::seconds(3600));
+    for (std::size_t i = 0; i < stun::turn::server::NonceStore::kMaxNonces + 10; ++i)
+        store.issue(now);
+    CHECK(store.size() <= stun::turn::server::NonceStore::kMaxNonces);
+}
+
+// End-to-end: unauthenticated Allocate gets a 401 challenge; the authenticated
+// retry gets a success response whose MESSAGE-INTEGRITY verifies.
+void test_allocate_auth_roundtrip() {
+    using namespace std::chrono;
+
+    stun::turn::server::TurnConfig cfg;
+    cfg.port = 0;  // ephemeral
+    cfg.tls_port = 0;
+    cfg.realm = "realm";
+    cfg.username = "user";
+    cfg.password = "pass";
+    const auto key = stun::message_integrity_key("user", "realm", "pass");
+
+    stun::turn::server::TurnServer server(cfg);
+    std::thread runner([&] { server.run_for(milliseconds(1500)); });
+
+    uint16_t port = 0;
+    for (int i = 0; i < 100 && port == 0; ++i) {
+        port = server.bound_port();
+        std::this_thread::sleep_for(milliseconds(10));
+    }
+    CHECK(port != 0);
+
+    framework::UdpSocket sock(AF_INET);
+    CHECK(sock.bind(0));
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(port);
+
+    auto send_recv = [&](const std::vector<uint8_t>& packet) -> std::optional<stun::Message> {
+        if (sock.send_to(reinterpret_cast<sockaddr*>(&dst), sizeof(dst), packet.data(),
+                         packet.size()) < 0)
+            return std::nullopt;
+        std::optional<stun::Message> out;
+        framework::EventLoop loop;
+        loop.add_read(sock.fd(), [&](int) {
+            std::vector<uint8_t> buf(2048);
+            sockaddr_storage from{};
+            socklen_t from_len = sizeof(from);
+            ssize_t n = sock.receive_from(reinterpret_cast<sockaddr*>(&from), &from_len,
+                                          buf.data(), buf.size());
+            if (n > 0) {
+                try {
+                    out = stun::Message::decode(
+                        std::vector<uint8_t>(buf.begin(), buf.begin() + n));
+                } catch (...) {
+                }
+            }
+            loop.stop();
+        });
+        loop.run_for(milliseconds(500));
+        loop.remove_read(sock.fd());
+        return out;
+    };
+
+    stun::Message request;
+    request.type = stun::make_type(stun::turn::kMethodAllocate,
+                                   stun::MessageClass::Request);
+    request.transaction_id = stun::random_transaction_id();
+    request.add_attribute(stun::turn::kAttrRequestedTransport,
+                          stun::turn::encode_requested_transport(stun::turn::kProtoUdp));
+
+    auto challenge = send_recv(request.encode());
+    CHECK(challenge.has_value());
+    const stun::Attribute* err = challenge ? challenge->find(stun::kAttrErrorCode) : nullptr;
+    CHECK(err != nullptr && stun::decode_error_code(err->value).code == 401);
+    CHECK(challenge && challenge->find(stun::kAttrMessageIntegrity) == nullptr);
+    const stun::Attribute* nonce = challenge ? challenge->find(stun::kAttrNonce) : nullptr;
+    CHECK(nonce != nullptr);
+
+    request.transaction_id = stun::random_transaction_id();
+    request.add_attribute(stun::kAttrUsername,
+                          std::vector<uint8_t>({'u', 's', 'e', 'r'}));
+    request.add_attribute(stun::kAttrRealm, std::vector<uint8_t>({'r', 'e', 'a', 'l', 'm'}));
+    if (nonce) request.add_attribute(stun::kAttrNonce, nonce->value);
+    stun::add_message_integrity(request, key);
+
+    auto response = send_recv(request.encode());
+    CHECK(response.has_value());
+    if (response) {
+        CHECK(response->type == stun::make_type(stun::turn::kMethodAllocate,
+                                                stun::MessageClass::SuccessResponse));
+        CHECK(response->find(stun::turn::kAttrXorRelayedAddress) != nullptr);
+        const stun::Attribute* mi = response->find(stun::kAttrMessageIntegrity);
+        CHECK(mi != nullptr);
+        CHECK(stun::verify_message_integrity(*response, key));
+    }
+
+    runner.join();
+}
+
 void test_connection_attempt_indication() {
     stun::Endpoint peer{"203.0.113.9", 40000};
     stun::Message ind = stun::turn::server::make_connection_attempt_indication(peer);
@@ -209,6 +314,8 @@ int main() {
     test_unauthorized_response();
     test_stale_nonce_response();
     test_nonce_store();
+    test_nonce_store_cap();
+    test_allocate_auth_roundtrip();
     test_connection_attempt_indication();
 
     if (failures == 0) {

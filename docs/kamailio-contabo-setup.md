@@ -85,7 +85,8 @@ sudo bash scripts/kamailio-deploy.sh /opt/sip2  # custom target dir
 `/opt/sip/kamailio/Dockerfile`:
 
 ```dockerfile
-FROM kamailio/kamailio-ci:latest   # pin a version tag once you've verified
+# Pin a version tag once you've verified it.
+FROM kamailio/kamailio-ci:latest
 COPY kamailio.cfg /etc/kamailio/kamailio.cfg
 EXPOSE 5060/udp 5060/tcp
 ENTRYPOINT ["kamailio"]

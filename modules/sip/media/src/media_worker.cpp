@@ -58,7 +58,7 @@ struct MediaWorker::Impl {
     void run() {
         framework::EventLoop loop;
         loop.add_read(cmd_recv_fd, [this, &loop](int) { handle_command(loop); });
-        loop.run();
+        loop.run(false);  // never install process-global signal handlers here
     }
 
     void handle_command(framework::EventLoop& loop) {
@@ -99,7 +99,8 @@ struct MediaWorker::Impl {
     void on_tick() {
         if (!running.load()) return;
         int16_t pcm[kFramesPerPacket];
-        const std::size_t n = capture ? capture->read(pcm, kFramesPerPacket) : 0;
+        // Non-blocking: never stall the media event loop for an audio frame.
+        const std::size_t n = capture ? capture->try_read(pcm, kFramesPerPacket) : 0;
         if (n == 0) return;
         uint8_t ulaw[kFramesPerPacket];
         sip::audio::linear_to_ulaw(pcm, ulaw, n);
@@ -114,7 +115,7 @@ struct MediaWorker::Impl {
         if (n <= 0) return;
         int16_t pcm[2048];
         sip::audio::ulaw_to_linear(ulaw, pcm, static_cast<std::size_t>(n));
-        if (playback) playback->write(pcm, static_cast<std::size_t>(n));
+        if (playback) playback->try_write(pcm, static_cast<std::size_t>(n));
         received.fetch_add(1);
     }
 };
@@ -155,12 +156,21 @@ bool MediaWorker::set_media(int local_port, const std::string& remote_addr,
                             int remote_port) {
     impl_->session = std::make_unique<MediaSession>(local_port);
     if (!impl_->session->valid()) return false;
-    impl_->session->set_remote(remote_addr, remote_port);
+    if (!remote_addr.empty() && remote_port > 0)
+        impl_->session->set_remote(remote_addr, remote_port);
     return true;
+}
+
+void MediaWorker::set_remote(const std::string& remote_addr, int remote_port) {
+    if (impl_->session) impl_->session->set_remote(remote_addr, remote_port);
 }
 
 int MediaWorker::local_port() const {
     return impl_->session ? impl_->session->local_port() : -1;
+}
+
+int MediaWorker::rtp_socket() const {
+    return impl_->session ? impl_->session->rtp_socket() : -1;
 }
 
 bool MediaWorker::start() {
@@ -173,7 +183,9 @@ bool MediaWorker::start() {
 }
 
 void MediaWorker::stop() {
-    if (!valid() || !impl_->running.load()) return;
+    // Always send: an async start may still be queued, and the media thread
+    // will process Start then Stop in order.
+    if (!valid()) return;
     const uint8_t cmd = kStop;
     ::send(impl_->cmd_send_fd, &cmd, 1, 0);
 }

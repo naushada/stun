@@ -4,6 +4,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <vector>
 
 namespace {
@@ -70,6 +73,24 @@ void test_wav_roundtrip() {
     }
 }
 
+void test_wav_rejects_truncated() {
+    const std::string path = "/tmp/sip_audio_test_truncated.wav";
+    std::vector<int16_t> samples(1600, 1234);
+    CHECK(sip::audio::write_wav(path, samples));
+
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+    in.close();
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2));
+    out.close();
+
+    // A data chunk that runs past EOF must be rejected, not read out of bounds.
+    std::vector<int16_t> decoded;
+    CHECK(!sip::audio::read_wav(path, decoded));
+}
+
 void test_sine_pipeline() {
     // Simulate capture -> u-law encode -> decode -> playback with a 440 Hz tone.
     constexpr int n = 8000;
@@ -110,6 +131,7 @@ int main() {
     test_roundtrip();
     test_bulk();
     test_wav_roundtrip();
+    test_wav_rejects_truncated();
     test_sine_pipeline();
     test_null_device();
 

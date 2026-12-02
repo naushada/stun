@@ -108,19 +108,26 @@ bool AudioCapture::valid() const {
     return impl_->started;
 }
 
+std::size_t AudioCapture::try_read(int16_t* out, std::size_t frames) {
+    if (!impl_->started || frames == 0) return 0;
+    ma_uint32 avail = ma_pcm_rb_available_read(&impl_->rb);
+    if (avail == 0) return 0;
+    ma_uint32 n = static_cast<ma_uint32>(std::min(frames, std::size_t{avail}));
+    void* src = nullptr;
+    if (ma_pcm_rb_acquire_read(&impl_->rb, &n, &src) != MA_SUCCESS || src == nullptr || n == 0)
+        return 0;
+    std::memcpy(out, src, n * kFrameBytes);
+    ma_pcm_rb_commit_read(&impl_->rb, n);
+    return n;
+}
+
 std::size_t AudioCapture::read(int16_t* out, std::size_t frames) {
     if (!impl_->started) return 0;
     const auto deadline = std::chrono::steady_clock::now() + kMaxWait;
     std::size_t done = 0;
     while (done < frames) {
-        ma_uint32 avail = ma_pcm_rb_available_read(&impl_->rb);
-        if (avail > 0) {
-            ma_uint32 n = static_cast<ma_uint32>(std::min(frames - done, std::size_t{avail}));
-            void* src = nullptr;
-            ma_pcm_rb_acquire_read(&impl_->rb, &n, &src);
-            if (!src) break;
-            std::memcpy(out + done, src, n * kFrameBytes);
-            ma_pcm_rb_commit_read(&impl_->rb, n);
+        const std::size_t n = try_read(out + done, frames - done);
+        if (n > 0) {
             done += n;
             continue;
         }
@@ -180,19 +187,26 @@ bool AudioPlayback::valid() const {
     return impl_->started;
 }
 
+std::size_t AudioPlayback::try_write(const int16_t* in, std::size_t frames) {
+    if (!impl_->started || frames == 0) return 0;
+    ma_uint32 avail = ma_pcm_rb_available_write(&impl_->rb);
+    if (avail == 0) return 0;
+    ma_uint32 n = static_cast<ma_uint32>(std::min(frames, std::size_t{avail}));
+    void* dst = nullptr;
+    if (ma_pcm_rb_acquire_write(&impl_->rb, &n, &dst) != MA_SUCCESS || dst == nullptr || n == 0)
+        return 0;
+    std::memcpy(dst, in, n * kFrameBytes);
+    ma_pcm_rb_commit_write(&impl_->rb, n);
+    return n;
+}
+
 std::size_t AudioPlayback::write(const int16_t* in, std::size_t frames) {
     if (!impl_->started) return 0;
     const auto deadline = std::chrono::steady_clock::now() + kMaxWait;
     std::size_t done = 0;
     while (done < frames) {
-        ma_uint32 avail = ma_pcm_rb_available_write(&impl_->rb);
-        if (avail > 0) {
-            ma_uint32 n = static_cast<ma_uint32>(std::min(frames - done, std::size_t{avail}));
-            void* dst = nullptr;
-            ma_pcm_rb_acquire_write(&impl_->rb, &n, &dst);
-            if (!dst) break;
-            std::memcpy(dst, in + done, n * kFrameBytes);
-            ma_pcm_rb_commit_write(&impl_->rb, n);
+        const std::size_t n = try_write(in + done, frames - done);
+        if (n > 0) {
             done += n;
             continue;
         }

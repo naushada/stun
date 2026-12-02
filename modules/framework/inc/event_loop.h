@@ -34,8 +34,10 @@ public:
     // Cancel a timer previously added with add_timer(). No-op for unknown handles.
     void remove_timer(int handle);
 
-    // Run the loop until stop() is called or SIGINT/SIGTERM is received.
-    void run();
+    // Run the loop until stop() is called (or, when `install_signal_handlers`
+    // is true, SIGINT/SIGTERM is received). Worker-thread loops should pass
+    // false: libevent signal events are process-global.
+    void run(bool install_signal_handlers = true);
 
     // Run the loop for at most `timeout`, then return. A callback may call
     // stop() to return earlier.

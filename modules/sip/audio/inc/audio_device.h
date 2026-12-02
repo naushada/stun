@@ -27,6 +27,9 @@ public:
     // Read up to `frames` samples; returns frames read (0 on error/timeout).
     std::size_t read(int16_t* out, std::size_t frames);
 
+    // Non-blocking single-shot read: returns frames read, 0 if none available.
+    std::size_t try_read(int16_t* out, std::size_t frames);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -44,6 +47,9 @@ public:
 
     // Write `frames` samples; returns frames written (0 on error/timeout).
     std::size_t write(const int16_t* in, std::size_t frames);
+
+    // Non-blocking single-shot write: returns frames written, 0 if full.
+    std::size_t try_write(const int16_t* in, std::size_t frames);
 
 private:
     struct Impl;

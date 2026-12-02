@@ -6,10 +6,11 @@ stun_sanitize_pc_target(PkgConfig::SOFIA)
 add_library(sip_client src/sip_client.cpp src/local_addr.cpp)
 target_include_directories(sip_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(sip_client PUBLIC PkgConfig::SOFIA sip_media_worker sip_media sip_sdp stun_client stun_log)
+target_link_libraries(sip_client PRIVATE framework)
 
 add_executable(sip-client src/main.cpp)
 target_link_libraries(sip-client PRIVATE sip_client stun_log framework)
 
 add_executable(sip-client-test test/sip_client_test.cpp)
-target_link_libraries(sip-client-test PRIVATE sip_client)
+target_link_libraries(sip-client-test PRIVATE sip_client framework)
 add_test(NAME sip-client COMMAND sip-client-test)

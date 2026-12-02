@@ -1,5 +1,7 @@
 #include "local_addr.h"
 
+#include "udp_socket.h"
+
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netdb.h>
@@ -38,18 +40,17 @@ std::optional<std::string> local_address_for(const std::string& host,
     std::optional<std::string> result;
     for (const addrinfo* ai = res; ai != nullptr && !result; ai = ai->ai_next) {
         if (ai->ai_family != AF_INET) continue;
-        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-        if (fd < 0) continue;
-        if (::connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+        framework::UdpSocket sock(AF_INET);
+        if (!sock.valid()) continue;
+        if (sock.connect(ai->ai_addr, ai->ai_addrlen)) {
             sockaddr_in local{};
             socklen_t len = sizeof(local);
-            if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+            if (sock.local_address(reinterpret_cast<sockaddr*>(&local), &len)) {
                 char buf[INET_ADDRSTRLEN];
                 if (inet_ntop(AF_INET, &local.sin_addr, buf, sizeof(buf)) != nullptr)
                     result = std::string(buf);
             }
         }
-        ::close(fd);
     }
     freeaddrinfo(res);
     return result;

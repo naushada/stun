@@ -13,8 +13,8 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 - Correct 20-byte STUN message header (type, length, magic cookie, 96-bit
   transaction id) with big-endian encoding and 4-byte attribute padding.
 - `XOR-MAPPED-ADDRESS` and `MAPPED-ADDRESS` encoding/decoding for IPv4 and IPv6.
-- Client (Binding request) and server (Binding response) with no external
-  dependencies.
+- Client (Binding request) and server (Binding response) on the shared
+  framework (libevent, OpenSSL, Lua).
 - Built-in leveled logging library with syslog semantics (see [Logging](#logging)).
 - Appliance log shipping via chrony + syslog-ng (see [Log shipping](#log-shipping-appliance)).
 
@@ -174,15 +174,22 @@ indications, `Data` indications, and `ChannelData`. See
 [modules/turn/SPEC.md](modules/turn/SPEC.md) for the design and the current
 deferrals (v1 is UDP-only, unauthenticated, IPv4-only).
 
+The relay address and ports live in `turn.lua` (mounted read-only by
+`run.sh turn`). The container uses host networking: each allocation binds an
+ephemeral relay port that a static `-p` mapping cannot publish.
+
 ```bash
-# Run the TURN relay on udp/3478, advertising 127.0.0.1 as the relay address:
+# Run the TURN relay with turn.lua
 ./scripts/run.sh turn
 
-# Custom port and relay address:
-./scripts/run.sh turn 3478 192.0.2.10
+# Use an alternate Lua config
+./scripts/run.sh turn my-turn.lua
 ```
 
-## Building and testing natively (CMake)
+## Building and testing natively (CMake, as used by CI)
+
+The supported local workflow is the container build above; these commands are
+what CI runs on its Linux/macOS runners.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

@@ -113,6 +113,11 @@ Message make_stale_nonce_response(const Message& request, const std::string& non
 NonceStore::NonceStore(std::chrono::seconds lifetime) : lifetime_(lifetime) {}
 
 std::string NonceStore::issue(std::chrono::steady_clock::time_point now) {
+    if (nonces_.size() >= kMaxNonces) {
+        prune(now);
+        while (!nonces_.empty() && nonces_.size() >= kMaxNonces)
+            nonces_.erase(nonces_.begin());
+    }
     std::string nonce = framework::hex_encode(framework::random_bytes(12));
     nonces_[nonce] = now + lifetime_;
     return nonce;
@@ -165,7 +170,9 @@ TurnServer::TurnServer(TurnConfig config)
         tls_ctx_ = std::make_unique<framework::TlsContext>(config.tls_cert, config.tls_key);
 }
 
-int TurnServer::run() {
+int TurnServer::run() { return run_for(std::chrono::milliseconds(0)); }
+
+int TurnServer::run_for(std::chrono::milliseconds timeout) {
     if (!client_sock_.open(AF_INET)) {
         TURN_LOG_ERROR("turn", "socket failed");
         return 1;
@@ -174,6 +181,13 @@ int TurnServer::run() {
         TURN_LOG_ERROR("turn", "bind failed on udp/%u", static_cast<unsigned>(port_));
         return 1;
     }
+
+    sockaddr_in actual{};
+    socklen_t actual_len = sizeof(actual);
+    if (client_sock_.local_address(reinterpret_cast<sockaddr*>(&actual), &actual_len))
+        bound_port_.store(ntohs(actual.sin_port));
+    else
+        bound_port_.store(port_);
 
     tcp_listener_ = std::make_unique<framework::TcpListener>(loop_.base(), port_);
     if (tcp_listener_->valid()) {
@@ -206,7 +220,10 @@ int TurnServer::run() {
     loop_.add_read(client_sock_.fd(), [this](int) { handle_client_readable(); });
     loop_.add_timer(std::chrono::seconds(1), [this] { expire_allocations(); });
 
-    loop_.run();
+    if (timeout.count() > 0)
+        loop_.run_for(timeout);
+    else
+        loop_.run();
     return 0;
 }
 
@@ -247,8 +264,10 @@ void TurnServer::handle_client_readable() {
 void TurnServer::expire_allocations() {
     auto now = SteadyClock::now();
     std::vector<std::string> to_remove;
-    for (const auto& [key, alloc] : allocations_)
+    for (auto& [key, alloc] : allocations_) {
+        alloc.prune_expired_permissions(now);
         if (alloc.expired(now)) to_remove.push_back(key);
+    }
     for (const auto& key : to_remove) remove_allocation(key);
 }
 
@@ -271,7 +290,29 @@ void TurnServer::remove_allocation(const std::string& client_key) {
 
     allocations_.erase(client_key);
     client_conns_.erase(client_key);
+    prune_peer_addrs();
     TURN_LOG_INFO("turn", "removed allocation for %s", client_key.c_str());
+}
+
+// peer_addrs_ is only consulted for channel-bound peers, so drop entries that
+// no live allocation's channel bindings reference.
+void TurnServer::prune_peer_addrs() {
+    for (auto it = peer_addrs_.begin(); it != peer_addrs_.end();) {
+        bool referenced = false;
+        for (const auto& [key, alloc] : allocations_) {
+            for (const auto& [channel, addr] : alloc.channels) {
+                if (addr == it->first) {
+                    referenced = true;
+                    break;
+                }
+            }
+            if (referenced) break;
+        }
+        if (referenced)
+            ++it;
+        else
+            it = peer_addrs_.erase(it);
+    }
 }
 
 framework::UdpSocket TurnServer::create_relay_socket() {
@@ -301,6 +342,7 @@ void TurnServer::handle_datagram(const std::vector<uint8_t>& data, const ClientC
 void TurnServer::handle_stun(const Message& msg, const ClientConn& conn) {
     MessageClass cls = class_of(msg.type);
     uint16_t method = method_of(msg.type);
+    authenticated_request_ = false;
 
     if (cls == MessageClass::Indication) {
         if (method == kMethodSend) handle_send_indication(msg, addr_key(conn.peer));
@@ -313,6 +355,7 @@ void TurnServer::handle_stun(const Message& msg, const ClientConn& conn) {
         send_response(*challenge, conn);
         return;
     }
+    authenticated_request_ = true;
 
     switch (method) {
     case kMethodAllocate:
@@ -330,6 +373,7 @@ void TurnServer::handle_stun(const Message& msg, const ClientConn& conn) {
     default:
         send_response(make_error_response(msg, ErrorCode{400, "Bad Request"}), conn);
     }
+    authenticated_request_ = false;
 }
 
 void TurnServer::handle_allocate(const Message& msg, const ClientConn& conn) {
@@ -520,7 +564,8 @@ void TurnServer::handle_send_indication(const Message& msg, const std::string& c
     if (ait->second.transport == kProtoTcp) {
         // Stream relay: write to the peer's TCP connection.
         for (const auto& [pfd, tp] : tcp_peers_) {
-            if (tp->client_key == client_key && tp->peer.address == peer.address) {
+            if (tp->client_key == client_key && tp->peer.address == peer.address &&
+                tp->peer.port == peer.port) {
                 tp->conn->write(data->value.data(), data->value.size());
                 ait->second.add_permission(peer, now,
                                            std::chrono::seconds(kDefaultPermissionLifetime));
@@ -558,11 +603,19 @@ void TurnServer::handle_channel_data(const std::vector<uint8_t>& data, const Cli
         return;
     }
 
+    auto now = SteadyClock::now();
     const std::string* peer_key = it->second.peer_for_channel(cd.channel);
     if (peer_key == nullptr) return;  // unknown channel -> drop
+    if (!it->second.channel_active(cd.channel, now)) return;  // binding expired
 
     auto pit = peer_addrs_.find(*peer_key);
     if (pit == peer_addrs_.end()) return;  // no known peer address -> drop
+
+    // A channel binding implies a permission, but permissions expire (5 min)
+    // and are refreshed only by CreatePermission/ChannelBind/Send.
+    Endpoint peer_ep =
+        stun::endpoint_from_sockaddr(reinterpret_cast<const sockaddr*>(&pit->second.addr));
+    if (!it->second.permitted(peer_ep, now)) return;  // stale permission -> drop
 
     auto fit = relay_socks_.find(client_key);
     if (fit == relay_socks_.end()) return;
@@ -595,7 +648,8 @@ void TurnServer::handle_peer_data(int relay_fd) {
     std::memcpy(&pa.addr, &peer, peer_len);
     pa.len = peer_len;
     peer_addrs_[addr_key(peer_ep)] = pa;
-    ait->second.add_permission(peer_ep, now, std::chrono::seconds(kDefaultPermissionLifetime));
+    // Inbound peer data does NOT refresh the permission (RFC 8656 §9): only
+    // CreatePermission, ChannelBind and Send do.
 
     auto cit = client_conns_.find(client_key);
     if (cit == client_conns_.end()) return;
@@ -603,7 +657,7 @@ void TurnServer::handle_peer_data(int relay_fd) {
 
     // ChannelData is UDP-only; TCP clients always receive Data indications.
     if (cc.kind == ClientConn::Kind::Udp) {
-        auto chan = ait->second.channel_for_peer(peer_ep);
+        auto chan = ait->second.active_channel_for_peer(peer_ep, now);
         if (chan.has_value()) {
             ChannelData cd;
             cd.channel = *chan;
@@ -712,8 +766,16 @@ void TurnServer::on_peer_tcp_read(framework::TcpConnection& conn, const uint8_t*
 
     auto cit = client_conns_.find(client_key);
     if (cit == client_conns_.end()) return;
-    Message ind = make_data_indication(peer_ep, std::vector<uint8_t>(data, data + len));
-    send_response(ind, cit->second);
+
+    // A DATA attribute carries a 16-bit length; split larger stream reads so
+    // each indication stays within one STUN message.
+    constexpr size_t kMaxDataChunk = 60000;
+    for (size_t off = 0; off < len; off += kMaxDataChunk) {
+        const size_t n = std::min(kMaxDataChunk, len - off);
+        Message ind = make_data_indication(
+            peer_ep, std::vector<uint8_t>(data + off, data + off + n));
+        send_response(ind, cit->second);
+    }
 }
 
 void TurnServer::on_peer_tcp_event(framework::TcpConnection& conn, short events) {
@@ -722,11 +784,17 @@ void TurnServer::on_peer_tcp_event(framework::TcpConnection& conn, short events)
 }
 
 void TurnServer::send_response(const Message& response, const ClientConn& conn) {
+    // Responses to authenticated requests carry MESSAGE-INTEGRITY (RFC 8489
+    // §9.2.3); indications never do.
+    Message out = response;
+    if (authenticated_request_ && class_of(out.type) != MessageClass::Indication)
+        add_message_integrity(out, key_);
+
     if (conn.kind == ClientConn::Kind::Tcp) {
-        if (conn.tcp_conn) conn.tcp_conn->write(frame_tcp(response.encode()));
+        if (conn.tcp_conn) conn.tcp_conn->write(frame_tcp(out.encode()));
         return;
     }
-    std::vector<uint8_t> packet = response.encode();
+    std::vector<uint8_t> packet = out.encode();
     client_sock_.send_to(reinterpret_cast<const sockaddr*>(&conn.udp_addr), conn.udp_len,
                          packet.data(), packet.size());
 }

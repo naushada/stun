@@ -32,8 +32,15 @@ public:
     // Close the socket, returning to the invalid state.
     void close();
 
+    // Adopt an existing descriptor without taking ownership (it is never
+    // closed by this object). Useful when an API hands out a socket it owns.
+    static UdpSocket borrow(int fd);
+
     bool valid() const { return fd_ >= 0; }
     int fd() const { return fd_; }
+
+    // Set the default destination for send_to()/receive_from() (UDP connect).
+    bool connect(const sockaddr* addr, socklen_t len);
 
     // Bind to the wildcard address for the socket's family.
     bool bind(uint16_t port);
@@ -53,6 +60,7 @@ public:
 private:
     int fd_ = -1;
     int family_ = AF_INET;
+    bool owns_ = true;
 };
 
 }  // namespace framework

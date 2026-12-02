@@ -12,7 +12,7 @@ UdpSocket::UdpSocket(int family) {
 }
 
 UdpSocket::UdpSocket(UdpSocket&& other) noexcept
-    : fd_(other.fd_), family_(other.family_) {
+    : fd_(other.fd_), family_(other.family_), owns_(other.owns_) {
     other.fd_ = -1;
 }
 
@@ -21,6 +21,7 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
         close();
         fd_ = other.fd_;
         family_ = other.family_;
+        owns_ = other.owns_;
         other.fd_ = -1;
     }
     return *this;
@@ -30,18 +31,31 @@ UdpSocket::~UdpSocket() {
     close();
 }
 
+UdpSocket UdpSocket::borrow(int fd) {
+    UdpSocket sock;
+    sock.fd_ = fd;
+    sock.owns_ = false;
+    return sock;
+}
+
 bool UdpSocket::open(int family) {
     close();
     family_ = family;
+    owns_ = true;
     fd_ = socket(family, SOCK_DGRAM, IPPROTO_UDP);
     return valid();
 }
 
 void UdpSocket::close() {
     if (valid()) {
-        evutil_closesocket(fd_);
+        if (owns_) evutil_closesocket(fd_);
         fd_ = -1;
     }
+}
+
+bool UdpSocket::connect(const sockaddr* addr, socklen_t len) {
+    if (!valid()) return false;
+    return ::connect(fd_, addr, len) == 0;
 }
 
 bool UdpSocket::bind(uint16_t port) {
