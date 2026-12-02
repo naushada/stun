@@ -56,7 +56,7 @@ stun
 ├── scripts/
 │   ├── build.sh          # podman build
 │   ├── run.sh            # podman run (client|server|turn|sip)
-│   └── kamailio-deploy.sh # scaffold Kamailio on a VPS
+│   └── kamailio-deploy.sh # install Kamailio registrar on a VPS
 ├── sip.lua               # default SIP client config
 ├── turn.lua              # default TURN server config
 ├── Dockerfile
