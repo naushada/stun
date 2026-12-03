@@ -32,6 +32,9 @@
 
 namespace sip::client {
 
+// "Not waiting for a response". Cannot be 0: that is nua_i_error.
+constexpr int kNoEvent = -1;
+
 struct SipClientImpl {
     Config config;
     su_home_t home[1];
@@ -39,7 +42,7 @@ struct SipClientImpl {
     su_root_t* root = nullptr;
     nua_t* nua = nullptr;
     nua_handle_t* handle = nullptr;
-    int expected_event = 0;
+    int expected_event = kNoEvent;
     int status = 0;
     bool done = false;
     bool auth_attempted = false;  // one authenticated retry per request
@@ -328,6 +331,8 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
             }
         }
         su_root_break(impl->root);
+    } else if (event == nua_i_error) {
+        SIP_LOG_WARNING("sip", "stack error (%d)", status);
     } else if (event == nua_r_shutdown) {
         impl->shutdown_done = true;
         su_root_break(impl->root);
@@ -444,6 +449,7 @@ bool SipClient::run_until(int expected_event) {
     impl_->done = false;
     impl_->status = 0;
     su_root_run(impl_->root);
+    impl_->expected_event = kNoEvent;
     return impl_->done && impl_->status >= 200 && impl_->status < 300;
 }
 

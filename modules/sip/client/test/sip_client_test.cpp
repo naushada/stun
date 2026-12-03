@@ -4,7 +4,10 @@
 #include "udp_socket.h"
 
 #include <arpa/inet.h>
+#include <signal.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -267,6 +270,44 @@ void test_invite_proxy_auth_and_from() {
     CHECK(server.from.find("alice@127.0.0.1:") == std::string::npos);
 }
 
+// serve() must outlive its calls: exiting after a BYE unregisters the client.
+// serve() never returns by design, so it runs in a child process.
+void test_serve_survives_calls() {
+    const auto [caller_port, serve_port] = ephemeral_ports();
+    const std::string target = "sip:alice@127.0.0.1:" + std::to_string(serve_port);
+
+    const pid_t child = ::fork();
+    CHECK(child >= 0);
+    if (child < 0) return;
+    if (child == 0) {
+        sip::client::Config cfg;
+        cfg.from = "sip:alice@127.0.0.1";
+        cfg.registrar = "sip:alice@127.0.0.1:9";  // no registrar needed
+        cfg.local_url = target;
+        cfg.audio_device = "null";
+        sip::client::SipClient server(std::move(cfg));
+        server.serve();
+        ::_exit(0);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    for (int i = 0; i < 2; ++i) {
+        sip::client::Config cfg;
+        cfg.from = "sip:bob@127.0.0.1";
+        cfg.local_url = "sip:bob@127.0.0.1:" + std::to_string(caller_port);
+        cfg.call_duration = std::chrono::milliseconds(200);
+        sip::client::SipClient caller(std::move(cfg));
+        CHECK(caller.call(target));
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        int status = 0;
+        const bool alive = ::waitpid(child, &status, WNOHANG) == 0;
+        CHECK(alive);
+        if (!alive) return;
+    }
+    ::kill(child, SIGKILL);
+    ::waitpid(child, nullptr, 0);
+}
+
 void test_interface_ipv4() {
     // A bogus interface has no address.
     CHECK(!sip::client::interface_ipv4("__no_such_interface__").has_value());
@@ -295,6 +336,7 @@ int main() {
     test_register_wrong_password();
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
+    test_serve_survives_calls();
     test_interface_ipv4();
     test_local_address_for();
 
