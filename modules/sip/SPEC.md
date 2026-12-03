@@ -16,7 +16,7 @@ wire it to the existing `stun::client` (reflexive address) and `turn` relay
 - **SIP server / registrar / proxy** — this is a client (UA) only.
 - **Signalling in v1 only** — SDP offer/answer and media are later phases.
 - **Media NAT (ICE / TURN)** — later; signalling NAT is via `rport` (built-in).
-- **TLS (SIPS) / SRTP / Digest auth** — later phases.
+- **TLS (SIPS) / SRTP** — later phases. (Digest auth is now in scope, see §4.1.)
 - **Presence (SUBSCRIBE/NOTIFY)** — out of scope. (`MESSAGE` is done in phase 3.)
 
 ## 3. Directory layout
@@ -63,10 +63,10 @@ The `sip_client` lib wraps this in a small, testable C++ API (no raw `nua` in
 
 Transport notes:
 - A concrete `NUTAG_URL` binds a non-default local port (avoids `*:5060`).
-- `NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate")` enables
-  RFC 3581 `rport` NATification (public address learned from the registrar's
-  `Via` `received`/`rport`), while disabling the separate RFC 5626 OPTIONS
-  validation.
+- `NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate")`: the client
+  does not rewrite its own `Contact` (it can carry a private address). The
+  registrar handles NAT (`nathelper`: `fix_nated_register()` /
+  `fix_nated_contact()`) and sends the OPTIONS keepalives.
 - `NUTAG_MEDIA_ENABLE(0)` disables the SDP offer/answer (soa) engine, so SDP is
   hand-built and hand-parsed (see §5.1) rather than driven by Sofia-SIP's media
   subsystem (which we don't use — media is oRTP).
@@ -76,6 +76,35 @@ Transport notes:
   `nua_i_ack` needs no reply; `nua_i_bye` and `nua_i_cancel` → `200 OK`.
 - Sofia-SIP binds each `su_root_t` to one thread — a `SipClient` must be
   constructed and driven from the same thread.
+
+## 4.1 Digest authentication (implemented)
+
+The registrar (Kamailio, `auth` + `auth_db`, MySQL `subscriber` table) now uses
+digest authentication.
+
+Requirements:
+
+- **Config:** `Config` gains `username` and `password` (§7).
+- **Challenge:** on `401` (`WWW-Authenticate`) or `407` (`Proxy-Authenticate`)
+  to REGISTER, INVITE, MESSAGE or BYE, call
+  `nua_authenticate(nh, NUTAG_AUTH(…))` with
+  `Digest:"<realm>":<username>:<password>`, taking `<realm>` from the challenge.
+  A challenge is not a final result: `run_until()` keeps waiting.
+- **No retry loop:** if the authenticated request is challenged again (and not
+  `stale=true`), fail and log the status. Missing credentials fail the same way.
+- **Serve mode:** the periodic re-REGISTER must also answer challenges.
+- **`From` on out-of-dialog requests:** INVITE and MESSAGE must set
+  `SIPTAG_FROM_STR(config.from)`; otherwise `From` is the private contact, which
+  a server using `$fd` as realm and checking `From` rejects.
+- **`call` action:** it does not REGISTER first, so it must handle a `407`/`401`
+  on the INVITE itself.
+- **User name:** if the server checks that the digest user matches the `From`
+  user (`auth_check("$fd", "subscriber", "1")`), the comparison is
+  case-sensitive: `Alice` does not match `sip:alice@…`. Use one spelling in the
+  `subscriber` table, `username` and the URI (lower case recommended).
+- **Secrets:** never log the password. Do not commit configs holding real
+  passwords. The debug SIP log contains the `Authorization` header (digest
+  response), so treat those logs as sensitive.
 
 ## 5. oRTP (media)
 
@@ -117,6 +146,25 @@ Transport notes:
   `MediaSession::set_remote()`.
 - The answer body is read from `sip_t::sip_payload` (`pl_data`/`pl_len`); the
   callback's `sip_t const*` parameter must be named (not `/*sip*/`) to read it.
+
+### Advertised address (required behaviour)
+
+The `c=`/`o=` address and `m=` port must be reachable by the peer. The
+`run-log/sip-call.txt` run does **not** meet this: offer and answer both carry
+`127.0.0.1`. Causes:
+
+1. `stun_enabled = true` with no `stun_server` skipped STUN silently (fixed:
+   `stun_server` defaults to `stun.l.google.com:19302`, as in `stun-client`).
+2. Serve mode did not use STUN (fixed: `call()`, `answer()` and serve mode all
+   use `advertise_endpoint()`).
+
+Still required (not yet implemented):
+
+- A STUN failure must not fall back to a loopback address without an explicit
+  `media_addr`.
+- RTCP: `build_offer()` advertises only the RTP port, so the peer sends RTCP to
+  `rtp+1`, but oRTP binds RTCP to a random port. Bind `rtp+1`, or advertise
+  `a=rtcp:<port>` (RFC 3605) with its own NAT mapping.
 
 ## 5.2 How Sofia-SIP and oRTP communicate
 
@@ -191,6 +239,9 @@ Two sockets, two NAT mappings:
   `stun_server` from that socket and advertises the returned `IP:port`; when
   disabled (the default), it advertises `media_addr` and relies on a server-side
   relay (e.g. Kamailio + rtpengine) to rewrite the SDP and hairpin media.
+ 
+- **Both peers behind one NAT** — their reflexive addresses share a public IP,
+  so direct media needs NAT hairpinning, which many NATs lack. Use rtpengine.
 - **Symmetric NAT** — STUN alone cannot traverse it; media must go through a TURN
   relay or a server-side media relay such as rtpengine (not yet wired client-side;
   needs the `turn` client).
@@ -210,7 +261,9 @@ return {
     audio_device = "null",                 -- "null" = silence/discard; else a device
     register_refresh_ms = 3600000,         -- re-REGISTER interval (milliseconds)
     stun_enabled = false,                  -- true = query the media reflexive address
-    stun_server = "stun.example.com:3478", -- STUN server used when stun_enabled
+    stun_server = "stun.example.com:3478", -- default: stun.l.google.com:19302
+    username = "alice",                    -- digest auth user (§4.1)
+    password = "<secret>",                 -- digest auth password (§4.1)
     turn_server = "turn.example.com:3478", -- phase 4 (symmetric-NAT relay)
 }
 ```
@@ -235,6 +288,8 @@ default config and `serve` the default action.
    the MediaWorker active object (`sip_media_worker`), and the `serve` mode
    (REGISTER + auto-answer loop + periodic re-REGISTER) are done; TURN relay for
    symmetric NAT remains.
+5. **Digest auth** (§4.1) — ✓ done
+6. **Reachable SDP and oRTP endpoint verification** (§5.1, §10) — to do.
 
 ## 9. Testing & build
 
@@ -242,3 +297,25 @@ default config and `serve` the default action.
   `Dockerfile`.
 - New `sip-client-test` (and, in phase 4, `sip-media-test`) registered with
   `ctest`; a loopback registrar/peer harness exercises REGISTER and media flow.
+
+## 10. Verifying the oRTP endpoint
+
+A `200 OK` and `media negotiated` prove signalling only. With a loopback SDP and
+both containers on one host network, RTP can flow over `127.0.0.1` and look
+healthy although no remote peer could be reached.
+
+Client changes needed first (not yet implemented):
+
+- `call` holds the call for a configurable `std::chrono` duration (e.g. 10 s).
+  Today it sends BYE immediately after the answer.
+- Log local RTP/RTCP ports, advertised and remote endpoints, and
+  `packets_sent()` / `packets_received()` when media stops.
+- A non-silent source (test tone or WAV) so received audio can be checked.
+
+Pass criteria, for caller and callee:
+
+1. Neither SDP contains a loopback or private address.
+2. Sent and received counts are each about 50 per second of call.
+3. A capture on the server or peer interface shows RTP (payload type 0) in both
+   directions on the negotiated ports.
+4. The test is repeated with the two clients on different networks.

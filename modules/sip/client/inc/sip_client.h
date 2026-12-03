@@ -11,6 +11,8 @@ namespace sip::client {
 struct Config {
     std::string from;       // e.g. "sip:alice@example.com"
     std::string registrar;  // e.g. "sip:example.com"
+    std::string username;   // digest auth user; empty = do not answer challenges
+    std::string password;   // digest auth password (never logged)
     std::string contact;    // optional; empty = let Sofia-SIP choose (rport NATify)
     std::string local_url;  // explicit local URL; empty = derive from local_interface/registrar
     std::string local_interface; // optional interface to bind (overrides auto-detect)

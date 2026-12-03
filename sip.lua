@@ -14,8 +14,9 @@ return {
 	-- a single-line JSON record (text + hex, replayable with xxd -r -p).
 	log_level = {
 		sip = "debug",
-		-- rtp = "debug",   -- oRTP internals, bridged into the same JSON log
+		rtp = "debug", -- oRTP internals, bridged into the same JSON log
 		-- audio = "debug", -- miniaudio device/backend messages
 		-- stun = "notice",
 	},
+	stun_enabled = true,
 }

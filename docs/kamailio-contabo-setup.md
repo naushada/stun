@@ -8,7 +8,7 @@ Staging matches the client's roadmap:
 | Phase | What you get | Needed by the client today? |
 |-------|--------------|------------------------------|
 | A — minimal | Kamailio registrar (no DB, no auth) | ✅ yes (client has no digest auth yet) |
-| B — auth | MariaDB + digest auth (`auth_db`) | later (needs client digest support) |
+| B — auth | MariaDB + digest auth (`auth_db`) | enabled on the server; client supports digest |
 | C — media | RTPEngine + NAT handling | later (media phase) |
 | D — TLS | SIPS via Let's Encrypt | later |
 
@@ -250,8 +250,12 @@ client log.
 
 ## Phase B — registration auth (MariaDB + auth_db)
 
-Adds digest auth so only known subscribers register. **Requires the sip-client to
-implement digest auth first** (not done yet).
+Adds digest auth so only known subscribers register. Set `username` and
+`password` in the client's Lua config (`modules/sip/SPEC.md` §4.1).
+
+`scripts/setup-kamailio-phase-a.sh` installs a **no-auth** config on port 5080.
+Re-running it overwrites `kamailio.cfg`, removing any auth added by hand (a
+`.bak` copy is kept).
 
 Install the DB and the MySQL modules, then create the database and user:
 
@@ -311,6 +315,16 @@ And gate REGISTER on auth:
 ```
 
 Re-validate and restart (`kamailio -c`, `systemctl restart kamailio`).
+
+Check the following:
+
+- `calculate_ha1 = 1` with `password_column = "password"` needs plaintext
+  passwords in `subscriber`. If `kamdbctl` stored only hashes, use
+  `calculate_ha1 = 0` and `password_column = "ha1"`.
+- The snippet above gates REGISTER only. To authenticate calls, challenge
+  initial INVITE/MESSAGE too (`auth_challenge` sends `401`; `proxy_challenge`
+  sends `407`).
+- Confirm it is live: a REGISTER without credentials must get `401`, not `200`.
 
 ---
 

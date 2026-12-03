@@ -1,11 +1,15 @@
+#include "crypto.h"
 #include "local_addr.h"
 #include "sip_client.h"
 #include "udp_socket.h"
 
 #include <arpa/inet.h>
+#include <sys/time.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -86,6 +90,178 @@ void test_answer_incoming_call() {
     CHECK(answered);
 }
 
+// Value of a header, by full or compact name ("From" / "f"), or "".
+std::string header(const std::string& msg, const std::string& name,
+                   const std::string& compact) {
+    std::istringstream in(msg);
+    std::string line;
+    while (std::getline(in, line) && line != "\r") {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string key = line.substr(0, colon);
+        while (!key.empty() && key.back() == ' ') key.pop_back();
+        if (key != name && key != compact) continue;
+        std::string value = line.substr(colon + 1);
+        while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+        if (!value.empty() && value.back() == '\r') value.pop_back();
+        return value;
+    }
+    return "";
+}
+
+// Value of a digest parameter (quoted or bare) in an Authorization header.
+std::string param(const std::string& value, const std::string& name) {
+    auto pos = value.find(" " + name + "=");
+    if (pos == std::string::npos) pos = value.find("," + name + "=");
+    if (pos == std::string::npos) return "";
+    pos += name.size() + 2;
+    const bool quoted = pos < value.size() && value[pos] == '"';
+    if (quoted) ++pos;
+    const auto end = value.find(quoted ? '"' : ',', pos);
+    return value.substr(pos, end == std::string::npos ? end : end - pos);
+}
+
+std::string md5_hex(const std::string& s) {
+    return framework::hex_encode(framework::md5(s));
+}
+
+// A registrar/proxy that challenges every request lacking valid digest
+// credentials for alice/secret, then answers `final_status`.
+class FakeServer {
+public:
+    FakeServer(int challenge_status, std::string final_status)
+        : challenge_(challenge_status), final_(std::move(final_status)), sock_(AF_INET) {
+        sock_.bind(0);
+        sockaddr_in addr{};
+        socklen_t len = sizeof(addr);
+        sock_.local_address(reinterpret_cast<sockaddr*>(&addr), &len);
+        port_ = ntohs(addr.sin_port);
+        timeval tv{0, 100000};
+        ::setsockopt(sock_.fd(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        thread_ = std::thread([this] { run(); });
+    }
+    ~FakeServer() { stop(); }
+    void stop() {
+        stop_ = true;
+        if (thread_.joinable()) thread_.join();
+    }
+    std::string uri(const std::string& user) const {
+        return "sip:" + user + "@127.0.0.1:" + std::to_string(port_);
+    }
+
+    // Read these only after stop().
+    int challenged = 0;
+    int accepted = 0;
+    std::string from;  // From header of the last request
+
+private:
+    void run() {
+        char buf[8192];
+        while (!stop_) {
+            sockaddr_in peer{};
+            socklen_t plen = sizeof(peer);
+            const ssize_t n = sock_.receive_from(reinterpret_cast<sockaddr*>(&peer), &plen,
+                                                 buf, sizeof(buf));
+            if (n <= 0) continue;
+            const std::string req(buf, static_cast<std::size_t>(n));
+            const std::string method = req.substr(0, req.find(' '));
+            if (method == "ACK" || method == "SIP/2.0") continue;
+            from = header(req, "From", "f");
+
+            const bool proxy = challenge_ == 407;
+            const std::string auth =
+                header(req, proxy ? "Proxy-Authorization" : "Authorization", "");
+            const std::string ha1 = md5_hex("alice:test.realm:secret");
+            const std::string ha2 = md5_hex(method + ":" + param(auth, "uri"));
+            const bool ok = !auth.empty() && param(auth, "username") == "alice" &&
+                            param(auth, "response") == md5_hex(ha1 + ":abc123:" + ha2);
+
+            std::string status = final_;
+            std::string extra;
+            if (ok) {
+                ++accepted;
+            } else {
+                ++challenged;
+                status = proxy ? "407 Proxy Authentication Required" : "401 Unauthorized";
+                extra = std::string(proxy ? "Proxy-Authenticate" : "WWW-Authenticate") +
+                        ": Digest realm=\"test.realm\", nonce=\"abc123\"\r\n";
+            }
+            const std::string reply =
+                "SIP/2.0 " + status + "\r\nVia: " + header(req, "Via", "v") +
+                "\r\nFrom: " + from + "\r\nTo: " + header(req, "To", "t") +
+                ";tag=srv\r\nCall-ID: " + header(req, "Call-ID", "i") +
+                "\r\nCSeq: " + header(req, "CSeq", "") + "\r\n" + extra +
+                "Content-Length: 0\r\n\r\n";
+            sock_.send_to(reinterpret_cast<sockaddr*>(&peer), plen, reply.data(),
+                          reply.size());
+        }
+    }
+
+    int challenge_;
+    std::string final_;
+    framework::UdpSocket sock_;
+    uint16_t port_ = 0;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+sip::client::Config auth_config(const FakeServer& server, const std::string& password) {
+    sip::client::Config config;
+    config.from = "sip:alice@127.0.0.1";
+    config.registrar = server.uri("alice");
+    config.local_url = "sip:alice@127.0.0.1:" + std::to_string(ephemeral_ports().first);
+    config.username = "alice";
+    config.password = password;
+    return config;
+}
+
+void test_register_digest_auth() {
+    FakeServer server(401, "200 OK");
+    {
+        sip::client::SipClient client(auth_config(server, "secret"));
+        CHECK(client.run());
+    }
+    server.stop();
+    CHECK(server.challenged >= 1);
+    CHECK(server.accepted >= 1);
+}
+
+// A wrong password must fail after one authenticated attempt, not loop.
+void test_register_wrong_password() {
+    FakeServer server(401, "200 OK");
+    {
+        sip::client::SipClient client(auth_config(server, "wrong"));
+        CHECK(!client.run());
+    }
+    server.stop();
+    CHECK(server.accepted == 0);
+    CHECK(server.challenged == 2);
+}
+
+void test_message_proxy_auth_and_from() {
+    FakeServer server(407, "200 OK");
+    {
+        sip::client::SipClient client(auth_config(server, "secret"));
+        CHECK(client.message(server.uri("bob"), "hi"));
+    }
+    server.stop();
+    CHECK(server.accepted == 1);
+    CHECK(server.from.find("sip:alice@127.0.0.1") != std::string::npos);
+    CHECK(server.from.find("alice@127.0.0.1:") == std::string::npos);  // not the contact
+}
+
+void test_invite_proxy_auth_and_from() {
+    FakeServer server(407, "486 Busy Here");
+    {
+        sip::client::SipClient client(auth_config(server, "secret"));
+        CHECK(!client.call(server.uri("bob")));
+    }
+    server.stop();
+    CHECK(server.accepted == 1);
+    CHECK(server.from.find("sip:alice@127.0.0.1") != std::string::npos);
+    CHECK(server.from.find("alice@127.0.0.1:") == std::string::npos);
+}
+
 void test_interface_ipv4() {
     // A bogus interface has no address.
     CHECK(!sip::client::interface_ipv4("__no_such_interface__").has_value());
@@ -110,6 +286,10 @@ void test_local_address_for() {
 int main() {
     test_construct_destroy();
     test_answer_incoming_call();
+    test_register_digest_auth();
+    test_register_wrong_password();
+    test_message_proxy_auth_and_from();
+    test_invite_proxy_auth_and_from();
     test_interface_ipv4();
     test_local_address_for();
 

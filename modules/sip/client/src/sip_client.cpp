@@ -10,6 +10,7 @@
 #include "log.h"
 
 #include <sofia-sip/msg.h>
+#include <sofia-sip/msg_header.h>
 #include <sofia-sip/nua.h>
 #include <sofia-sip/nua_tag.h>
 #include <sofia-sip/sip.h>
@@ -21,6 +22,8 @@
 #include <sofia-sip/su_alloc.h>
 #include <sofia-sip/su_wait.h>
 #include <sofia-sip/url.h>
+
+#include <strings.h>
 
 #include <algorithm>
 #include <optional>
@@ -39,6 +42,7 @@ struct SipClientImpl {
     int expected_event = 0;
     int status = 0;
     bool done = false;
+    bool auth_attempted = false;  // one authenticated retry per request
     bool shutdown_done = false;
     std::string answer_sdp;  // SDP answer captured from the INVITE 200 OK
 
@@ -136,6 +140,42 @@ std::string make_local_url(const Config& config, const std::string& host) {
     return url;
 }
 
+std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
+                                               int rtp_socket);
+
+// Answer a 401/407 digest challenge. Returns true when the request is being
+// retried with credentials, false when the challenge is the final result (no
+// credentials, no realm, or the credentials were already rejected).
+bool answer_challenge(SipClientImpl* impl, int status, nua_handle_t* nh,
+                      sip_t const* sip_msg) {
+    if (!nh || !sip_msg) return false;
+    if (impl->config.username.empty() || impl->config.password.empty()) {
+        SIP_LOG_WARNING("sip", "auth required (%d) but no username/password configured",
+                        status);
+        return false;
+    }
+    const msg_auth_t* challenge = status == 401 ? sip_msg->sip_www_authenticate
+                                                : sip_msg->sip_proxy_authenticate;
+    if (!challenge) return false;
+    const char* realm = msg_params_find(challenge->au_params, "realm=");
+    if (!realm) return false;
+    const char* stale = msg_params_find(challenge->au_params, "stale=");
+    const bool is_stale = stale && ::strcasecmp(stale, "true") == 0;
+    if (impl->auth_attempted && !is_stale) {
+        SIP_LOG_WARNING("sip", "credentials rejected (%d) for user '%s'", status,
+                        impl->config.username.c_str());
+        return false;
+    }
+    impl->auth_attempted = true;
+
+    // Sofia's format is scheme:"realm":user:password; realm keeps its quotes.
+    const std::string credentials = std::string(challenge->au_scheme) + ":" + realm +
+                                    ":" + impl->config.username + ":" +
+                                    impl->config.password;
+    nua_authenticate(nh, NUTAG_AUTH(credentials.c_str()), TAG_NULL());
+    return true;
+}
+
 // In serve mode, answer an incoming call: parse the offer, set up media, build
 // the SDP answer, reply 200 OK, and start the media loop.
 void answer_incoming_call(SipClientImpl* impl) {
@@ -151,10 +191,9 @@ void answer_incoming_call(SipClientImpl* impl) {
         return;
     }
 
-    const std::string answer_addr =
-        impl->config.media_addr.empty() ? "127.0.0.1" : impl->config.media_addr;
-    const int local_port = worker->local_port();
-    const std::string answer_sdp = sip::sdp::build_offer(answer_addr, local_port);
+    const auto [answer_addr, answer_port] =
+        advertise_endpoint(impl->config, worker->local_port(), worker->rtp_socket());
+    const std::string answer_sdp = sip::sdp::build_offer(answer_addr, answer_port);
 
     if (impl->incoming_handle) {
         SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE (sdp_bytes=%zu)",
@@ -169,13 +208,14 @@ void answer_incoming_call(SipClientImpl* impl) {
     worker->start();
     impl->worker = std::move(worker);
     SIP_LOG_NOTICE("sip", "answered incoming call (rtp %s:%d)", answer_addr.c_str(),
-                   local_port);
+                   answer_port);
 }
 
 // Send a REGISTER on `impl->handle` (which must already be created). The Expires
 // is derived from the refresh interval.
 void send_register(SipClientImpl* impl) {
     if (!impl->handle) return;
+    impl->auth_attempted = false;
     const char* from = impl->config.from.c_str();
     const char* registrar = impl->config.registrar.c_str();
     const long long expires_s =
@@ -216,6 +256,22 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
     // flight); everything else carries a received request or response.
     log_sip_message(nua, status == 0 ? "SIP OUT" : "SIP IN");
 
+    // A challenge that we can answer is not a final result.
+    if ((status == 401 || status == 407) &&
+        (event == nua_r_register || event == nua_r_invite ||
+         event == nua_r_message || event == nua_r_bye) &&
+        answer_challenge(impl, status, nh, sip_msg))
+        return;
+
+    // nua_authenticate itself failed: no retry will follow.
+    if (event == nua_r_authenticate && status >= 300) {
+        SIP_LOG_WARNING("sip", "could not apply credentials (%d)", status);
+        impl->status = status;
+        impl->done = true;
+        if (!impl->serve_mode) su_root_break(impl->root);
+        return;
+    }
+
     if (event == nua_i_invite) {
         // Incoming INVITE: capture the offer, then answer in serve mode or hand
         // control back to answer().
@@ -253,7 +309,10 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
     } else if (event == nua_r_register && impl->serve_mode) {
         // 1xx responses (nua reports a 100 while the request is in flight) are
         // not a completed registration.
-        if (status >= 200) SIP_LOG_NOTICE("sip", "registered (%d)", status);
+        if (status >= 200 && status < 300)
+            SIP_LOG_NOTICE("sip", "registered (%d)", status);
+        else if (status >= 300)
+            SIP_LOG_WARNING("sip", "registration failed (%d)", status);
     } else if (event == impl->expected_event) {
         // nua invokes the callback with status 0 (and 1xx for INVITE) while the
         // request is still in flight; only a final response completes the wait.
@@ -420,9 +479,11 @@ bool SipClient::message(const std::string& to, const std::string& body) {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
+    impl_->auth_attempted = false;
     SIP_LOG_DEBUG("sip", "SIP OUT MESSAGE target=%s body_bytes=%zu", to.c_str(),
                   body.size());
-    nua_message(impl_->handle, SIPTAG_TO_STR(to.c_str()),
+    nua_message(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
+                SIPTAG_TO_STR(to.c_str()),
                 SIPTAG_CONTENT_TYPE_STR("text/plain"),
                 SIPTAG_PAYLOAD_STR(body.c_str()), TAG_NULL());
     return run_until(nua_r_message);
@@ -434,12 +495,15 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
     impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
     if (!impl_->handle) return false;
 
+    impl_->auth_attempted = false;
     SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s offer_bytes=%zu", to.c_str(),
                   offer.size());
     if (offer.empty()) {
-        nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()), TAG_NULL());
+        nua_invite(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
+                   SIPTAG_TO_STR(to.c_str()), TAG_NULL());
     } else {
-        nua_invite(impl_->handle, SIPTAG_TO_STR(to.c_str()),
+        nua_invite(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
+                   SIPTAG_TO_STR(to.c_str()),
                    SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                    SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
     }
@@ -448,6 +512,7 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
 
 bool SipClient::bye() {
     if (!valid() || !impl_->handle) return false;
+    impl_->auth_attempted = false;
     nua_bye(impl_->handle, TAG_NULL());
     return run_until(nua_r_bye);
 }
