@@ -187,6 +187,7 @@ void answer_incoming_call(SipClientImpl* impl) {
     sip::sdp::parse_answer(impl->incoming_offer, remote_addr, remote_port);
 
     auto worker = std::make_unique<sip::media::MediaWorker>();
+    worker->set_port_range({impl->config.rtp_port_min, impl->config.rtp_port_max});
     worker->set_audio(impl->config.audio_device, impl->config.audio_device);
     if (!worker->set_media(0, remote_addr, remote_port)) {
         if (impl->incoming_handle)
@@ -529,6 +530,7 @@ bool SipClient::call(const std::string& to) {
     sip::media::MediaWorker media;
     if (!media.valid()) return false;
     media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
+    media.set_port_range({impl_->config.rtp_port_min, impl_->config.rtp_port_max});
     if (!media.set_media(0, "", 0)) return false;
 
     auto [offer_addr, offer_port] =
@@ -581,6 +583,7 @@ bool SipClient::answer(std::chrono::milliseconds timeout) {
         return false;
     }
     media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
+    media.set_port_range({impl_->config.rtp_port_min, impl_->config.rtp_port_max});
 
     std::string remote_addr;
     int remote_port = 0;

@@ -39,6 +39,7 @@ struct MediaWorker::Impl {
 
     // Media/audio configuration (set on the signalling thread before start()).
     std::unique_ptr<MediaSession> session;
+    PortRange port_range;
     std::string remote = "(unset)";  // "addr:port", for the stop summary
     std::string mic_device = "null";
     std::string speaker_device = "null";
@@ -165,9 +166,13 @@ void MediaWorker::set_audio(const std::string& mic_device,
     impl_->speaker_device = speaker_device;
 }
 
+void MediaWorker::set_port_range(PortRange range) {
+    impl_->port_range = range;
+}
+
 bool MediaWorker::set_media(int local_port, const std::string& remote_addr,
                             int remote_port) {
-    impl_->session = std::make_unique<MediaSession>(local_port);
+    impl_->session = std::make_unique<MediaSession>(local_port, impl_->port_range);
     if (!impl_->session->valid()) return false;
     if (!remote_addr.empty() && remote_port > 0) set_remote(remote_addr, remote_port);
     return true;

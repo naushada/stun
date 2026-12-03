@@ -162,9 +162,17 @@ Still required (not yet implemented):
 
 - A STUN failure must not fall back to a loopback address without an explicit
   `media_addr`.
-- RTCP: `build_offer()` advertises only the RTP port, so the peer sends RTCP to
-  `rtp+1`, but oRTP binds RTCP to a random port. Bind `rtp+1`, or advertise
-  `a=rtcp:<port>` (RFC 3605) with its own NAT mapping.
+
+Implemented:
+
+- RTP binds an even port and RTCP the next one, from `rtp_port_min` –
+  `rtp_port_max` (default 30000–40000; keep inside the server firewall's range).
+- Symmetric RTP: media is sent to the address packets actually come from, not
+  only the SDP one. STUN cannot predict the port of a NAT that maps each
+  destination differently. This needs one side to be reachable; two such NATs
+  still need a relay. It also means any host that reaches the port can redirect
+  the stream (no SRTP yet).
+- Not covered: RTCP behind NAT (no STUN or test for the RTCP socket).
 
 ## 5.2 How Sofia-SIP and oRTP communicate
 
@@ -259,6 +267,8 @@ return {
     local_port = 5090,                     -- local bind port when the host is derived
     media_addr = "127.0.0.1",              -- SDP c= advertised for local media
     audio_device = "null",                 -- "null" = silence/discard; else a device
+    rtp_port_min = 30000,                  -- RTP/RTCP port range
+    rtp_port_max = 40000,
     call_duration_ms = 10000,              -- "call": hold time before BYE
     register_refresh_ms = 3600000,         -- re-REGISTER interval (milliseconds)
     stun_enabled = false,                  -- true = query the media reflexive address

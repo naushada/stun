@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "sip_media.h"
+
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -25,6 +27,9 @@ public:
     // Configure the audio endpoints (before start). "null" = silence/discard
     // (headless tests); otherwise an audio device name.
     void set_audio(const std::string& mic_device, const std::string& speaker_device);
+
+    // Ports set_media(0, …) picks from. Call before set_media().
+    void set_port_range(PortRange range);
 
     // Bind the RTP session to `local_port` and (when non-empty) set the remote
     // endpoint. Call on the signalling thread before start().

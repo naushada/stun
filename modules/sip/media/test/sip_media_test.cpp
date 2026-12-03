@@ -49,10 +49,58 @@ void test_rtp_roundtrip() {
     std::fprintf(stderr, "step: done (found=%d)\n", found);
 }
 
+// The peer's SDP port is wrong when its NAT maps each destination differently:
+// replies must go to where its packets really come from.
+void test_symmetric_rtp() {
+    sip::media::MediaSession a(0);
+    sip::media::MediaSession b(0);
+    CHECK(a.valid() && b.valid());
+    a.set_remote("127.0.0.1", 9);  // advertised, but nobody there is b
+    b.set_remote("127.0.0.1", a.local_port());
+
+    const uint8_t payload[160] = {0};
+    uint8_t buf[2048];
+    // As in a real call, a starts sending to the SDP address before it has
+    // heard anything; that packet is lost and must not stop a switching later.
+    CHECK(a.send(payload, sizeof(payload)) > 0);
+    CHECK(b.try_receive(buf, sizeof(buf)) == 0);
+
+    CHECK(b.send(payload, sizeof(payload)) > 0);
+    CHECK(a.receive(buf, sizeof(buf)) > 0);
+
+    CHECK(a.send(payload, sizeof(payload)) > 0);
+    CHECK(b.receive(buf, sizeof(buf)) > 0);
+}
+
+void test_port_pair_in_range() {
+    sip::media::MediaSession a(0);
+    sip::media::MediaSession b(0);
+    for (const auto* s : {&a, &b}) {
+        CHECK(s->valid());
+        CHECK(s->local_port() >= 30000 && s->local_port() < 40000);
+        CHECK(s->local_port() % 2 == 0);
+        CHECK(s->rtcp_port() == s->local_port() + 1);
+    }
+    CHECK(a.local_port() != b.local_port());
+}
+
+// A range with room for one pair: the second session must fail, not share the
+// port or fall outside the range.
+void test_port_range_exhausted() {
+    const sip::media::PortRange range{41000, 41001};
+    sip::media::MediaSession a(0, range);
+    CHECK(a.valid() && a.local_port() == 41000 && a.rtcp_port() == 41001);
+    sip::media::MediaSession b(0, range);
+    CHECK(!b.valid());
+}
+
 }  // namespace
 
 int main() {
     test_rtp_roundtrip();
+    test_symmetric_rtp();
+    test_port_pair_in_range();
+    test_port_range_exhausted();
 
     if (failures == 0) {
         std::printf("All media tests passed.\n");

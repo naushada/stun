@@ -4,12 +4,16 @@
 
 #include <ortp/ortp.h>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <thread>
 
 namespace sip::media {
@@ -72,6 +76,52 @@ void ortp_release() {
     }
 }
 
+// A fresh session configured for this client, not yet bound.
+RtpSession* new_session() {
+    RtpSession* session = rtp_session_new(RTP_SESSION_SENDRECV);
+    if (!session) return nullptr;
+    // Manual mode: no oRTP scheduler thread. Receive is non-blocking and the
+    // wrapper below adds a bounded poll so it reads as a blocking call.
+    rtp_session_set_scheduling_mode(session, 0);
+    rtp_session_set_blocking_mode(session, 0);
+    // oRTP 4.x enables its jitter buffer by default, which holds packets back
+    // until the buffer's nominal delay elapses. Deliver packets immediately.
+    rtp_session_enable_jitter_buffer(session, 0);
+    rtp_session_set_payload_type(session, 0);  // PCMU
+    // Reply to where packets come from: a NAT may map us a different port than
+    // the one the peer learned over STUN and put in its SDP.
+    rtp_session_set_symmetric_rtp(session, 1);
+    // With address reuse, a second session could silently share a port.
+    rtp_session_set_reuseaddr(session, 0);
+    return session;
+}
+
+// Bind to `rtp_port`/`rtcp_port` (rtcp -1 = any). Returns nullptr when taken.
+RtpSession* bind_session(int rtp_port, int rtcp_port) {
+    RtpSession* session = new_session();
+    if (session &&
+        rtp_session_set_local_addr(session, "0.0.0.0", rtp_port, rtcp_port) != 0) {
+        rtp_session_destroy(session);
+        session = nullptr;
+    }
+    return session;
+}
+
+// First free even/odd pair in `range`, starting at a random point so that
+// consecutive calls do not reuse the previous call's ports.
+RtpSession* bind_pair(PortRange range) {
+    const int first = range.min + (range.min % 2);
+    const int pairs = (range.max - first + 1) / 2;
+    if (first <= 0 || range.max > 65535 || pairs <= 0) return nullptr;
+    std::random_device random;
+    const int start = static_cast<int>(random() % static_cast<unsigned>(pairs));
+    for (int i = 0; i < pairs; ++i) {
+        const int port = first + 2 * ((start + i) % pairs);
+        if (RtpSession* session = bind_session(port, port + 1)) return session;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 struct MediaSession::Impl {
@@ -81,21 +131,15 @@ struct MediaSession::Impl {
     uint32_t recv_ts = 0;
 };
 
-MediaSession::MediaSession(int local_port) : impl_(std::make_unique<Impl>()) {
+MediaSession::MediaSession(int local_port, PortRange range)
+    : impl_(std::make_unique<Impl>()) {
     ortp_acquire();
-    impl_->session = rtp_session_new(RTP_SESSION_SENDRECV);
-    if (!impl_->session) return;  // destructor releases the one reference
-
-    // Manual mode: no oRTP scheduler thread. Receive is non-blocking and the
-    // wrapper below adds a bounded poll so it reads as a blocking call.
-    rtp_session_set_scheduling_mode(impl_->session, 0);
-    rtp_session_set_blocking_mode(impl_->session, 0);
-    // oRTP 4.x enables its jitter buffer by default, which holds packets back
-    // until the buffer's nominal delay elapses. Deliver packets immediately.
-    rtp_session_enable_jitter_buffer(impl_->session, 0);
-    rtp_session_set_payload_type(impl_->session, 0);  // PCMU
-
-    rtp_session_set_local_addr(impl_->session, "0.0.0.0", local_port, -1);
+    impl_->session = local_port > 0 ? bind_session(local_port, -1) : bind_pair(range);
+    if (!impl_->session) {  // destructor releases the one reference
+        SIP_LOG_ERROR("rtp", "no free RTP port (requested %d, range %d-%d)", local_port,
+                      range.min, range.max);
+        return;
+    }
     impl_->local_port = rtp_session_get_local_port(impl_->session);
 }
 
@@ -113,6 +157,17 @@ bool MediaSession::valid() const {
 
 int MediaSession::local_port() const {
     return impl_->local_port;
+}
+
+int MediaSession::rtcp_port() const {
+    if (!impl_->session) return -1;
+    sockaddr_storage addr{};
+    socklen_t len = sizeof(addr);
+    const int fd = static_cast<int>(rtp_session_get_rtcp_socket(impl_->session));
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) return -1;
+    if (addr.ss_family == AF_INET6)
+        return ntohs(reinterpret_cast<const sockaddr_in6*>(&addr)->sin6_port);
+    return ntohs(reinterpret_cast<const sockaddr_in*>(&addr)->sin_port);
 }
 
 int MediaSession::rtp_socket() const {

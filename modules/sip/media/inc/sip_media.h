@@ -9,16 +9,28 @@
 
 namespace sip::media {
 
+// Ports to pick from when no explicit local port is given. RTP takes an even
+// port and RTCP the next one (RFC 3550 §11).
+struct PortRange {
+    int min = 30000;
+    int max = 40000;
+};
+
 class MediaSession {
 public:
-    // Create a send/receive RTP session bound to `local_port`.
-    explicit MediaSession(int local_port);
+    // Create a send/receive RTP session bound to `local_port`; 0 picks a free
+    // RTP/RTCP pair from `range`. Replies go to the address packets actually
+    // come from (symmetric RTP), which may differ from set_remote().
+    explicit MediaSession(int local_port, PortRange range = {});
     ~MediaSession();
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
 
     bool valid() const;
     int local_port() const;
+
+    // The bound RTCP port, or -1 if invalid.
+    int rtcp_port() const;
 
     // The underlying RTP socket descriptor (for running STUN on this very
     // socket, since the NAT mapping is per-socket). -1 if invalid.
