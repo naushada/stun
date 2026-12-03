@@ -85,6 +85,8 @@ int main(int argc, char** argv) {
     config.stun_server = cfg.string("stun_server").value_or("stun.l.google.com:19302");
     config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);
     config.audio_device = cfg.string("audio_device").value_or("null");
+    config.call_duration =
+        std::chrono::milliseconds(cfg.integer("call_duration_ms").value_or(10000));
     config.register_refresh_ms =
         static_cast<int>(cfg.integer("register_refresh_ms").value_or(3600000));
 

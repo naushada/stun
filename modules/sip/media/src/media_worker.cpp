@@ -39,6 +39,7 @@ struct MediaWorker::Impl {
 
     // Media/audio configuration (set on the signalling thread before start()).
     std::unique_ptr<MediaSession> session;
+    std::string remote = "(unset)";  // "addr:port", for the stop summary
     std::string mic_device = "null";
     std::string speaker_device = "null";
 
@@ -54,6 +55,7 @@ struct MediaWorker::Impl {
     std::unique_ptr<sip::audio::AudioCapture> capture;
     std::unique_ptr<sip::audio::AudioPlayback> playback;
     int timer_handle = 0;
+    std::chrono::steady_clock::time_point started_at;
 
     void run() {
         framework::EventLoop loop;
@@ -80,6 +82,9 @@ struct MediaWorker::Impl {
 
         loop.add_read(session->rtp_socket(), [this](int) { on_rtp(); });
         timer_handle = loop.add_timer(kSendInterval, [this] { on_tick(); });
+        started_at = std::chrono::steady_clock::now();
+        sent.store(0);
+        received.store(0);
         running.store(true);
     }
 
@@ -93,6 +98,14 @@ struct MediaWorker::Impl {
         if (session) loop.remove_read(session->rtp_socket());
         capture.reset();
         playback.reset();
+
+        const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started_at);
+        SIP_LOG_NOTICE("sip",
+                       "media stopped: local rtp port %d, remote %s, sent=%zu "
+                       "received=%zu duration_ms=%lld",
+                       session->local_port(), remote.c_str(), sent.load(),
+                       received.load(), static_cast<long long>(duration.count()));
     }
 
     // Capture -> u-law encode -> send (driven by the 20 ms timer).
@@ -156,13 +169,14 @@ bool MediaWorker::set_media(int local_port, const std::string& remote_addr,
                             int remote_port) {
     impl_->session = std::make_unique<MediaSession>(local_port);
     if (!impl_->session->valid()) return false;
-    if (!remote_addr.empty() && remote_port > 0)
-        impl_->session->set_remote(remote_addr, remote_port);
+    if (!remote_addr.empty() && remote_port > 0) set_remote(remote_addr, remote_port);
     return true;
 }
 
 void MediaWorker::set_remote(const std::string& remote_addr, int remote_port) {
-    if (impl_->session) impl_->session->set_remote(remote_addr, remote_port);
+    if (!impl_->session) return;
+    impl_->session->set_remote(remote_addr, remote_port);
+    impl_->remote = remote_addr + ":" + std::to_string(remote_port);
 }
 
 int MediaWorker::local_port() const {

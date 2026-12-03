@@ -259,6 +259,7 @@ return {
     local_port = 5090,                     -- local bind port when the host is derived
     media_addr = "127.0.0.1",              -- SDP c= advertised for local media
     audio_device = "null",                 -- "null" = silence/discard; else a device
+    call_duration_ms = 10000,              -- "call": hold time before BYE
     register_refresh_ms = 3600000,         -- re-REGISTER interval (milliseconds)
     stun_enabled = false,                  -- true = query the media reflexive address
     stun_server = "stun.example.com:3478", -- default: stun.l.google.com:19302
@@ -304,12 +305,16 @@ A `200 OK` and `media negotiated` prove signalling only. With a loopback SDP and
 both containers on one host network, RTP can flow over `127.0.0.1` and look
 healthy although no remote peer could be reached.
 
-Client changes needed first (not yet implemented):
+Implemented:
 
-- `call` holds the call for a configurable `std::chrono` duration (e.g. 10 s).
-  Today it sends BYE immediately after the answer.
-- Log local RTP/RTCP ports, advertised and remote endpoints, and
-  `packets_sent()` / `packets_received()` when media stops.
+- `call` holds the call for `call_duration_ms` (default 10 s) before BYE, or
+  until the peer hangs up.
+- When media stops, `MediaWorker` logs `media stopped:` with the local RTP port,
+  remote endpoint, `sent`, `received` and `duration_ms`. The advertised endpoint
+  is in the `media negotiated` / `answered incoming call` records.
+
+Still needed:
+
 - A non-silent source (test tone or WAV) so received audio can be checked.
 
 Pass criteria, for caller and callee:

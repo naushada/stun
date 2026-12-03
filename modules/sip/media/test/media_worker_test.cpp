@@ -52,10 +52,38 @@ void test_media_worker_loopback() {
     CHECK(!worker.running());
 }
 
+// One second of media between two workers is ~50 packets each way (one per
+// 20 ms); anything far from that means packets are being lost or split.
+void test_media_worker_packet_rate() {
+    sip::media::MediaWorker a;
+    sip::media::MediaWorker b;
+    a.set_audio("null", "null");
+    b.set_audio("null", "null");
+    CHECK(a.set_media(0, "", 0));
+    CHECK(b.set_media(0, "", 0));
+    a.set_remote("127.0.0.1", b.local_port());
+    b.set_remote("127.0.0.1", a.local_port());
+
+    CHECK(a.start());
+    CHECK(b.start());
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    a.stop();
+    b.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    std::printf("a sent=%zu received=%zu, b sent=%zu received=%zu\n", a.packets_sent(),
+                a.packets_received(), b.packets_sent(), b.packets_received());
+    for (const auto* w : {&a, &b}) {
+        CHECK(w->packets_sent() >= 40 && w->packets_sent() <= 60);
+        CHECK(w->packets_received() >= 40 && w->packets_received() <= 60);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_media_worker_loopback();
+    test_media_worker_packet_rate();
 
     if (failures == 0) {
         std::printf("All media worker tests passed.\n");

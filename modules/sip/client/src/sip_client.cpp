@@ -530,6 +530,7 @@ bool SipClient::call(const std::string& to) {
     const std::string offer = sip::sdp::build_offer(offer_addr, offer_port);
 
     impl_->answer_sdp.clear();
+    impl_->incoming_bye = false;
     if (!invite(to, offer)) return false;
 
     std::string remote_addr;
@@ -537,14 +538,18 @@ bool SipClient::call(const std::string& to) {
     if (sip::sdp::parse_answer(impl_->answer_sdp, remote_addr, remote_port)) {
         media.set_remote(remote_addr, remote_port);
         media.start();
-        SIP_LOG_NOTICE("sip", "media negotiated: rtp %s:%d", remote_addr.c_str(),
-                        remote_port);
+        SIP_LOG_NOTICE("sip", "media negotiated: offered %s:%d, remote %s:%d",
+                       offer_addr.c_str(), offer_port, remote_addr.c_str(), remote_port);
+        // Hold the call while media flows; the peer may hang up first.
+        if (impl_->config.call_duration.count() > 0)
+            wait_for(impl_->incoming_bye, impl_->config.call_duration);
     } else {
         SIP_LOG_WARNING("sip", "no SDP answer; media not set up");
     }
 
-    const bool released = bye();
     media.stop();
+    // A BYE from the peer has already been answered and released the call.
+    const bool released = impl_->incoming_bye || bye();
     return released;
 }
 

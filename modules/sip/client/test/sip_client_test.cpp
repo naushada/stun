@@ -79,10 +79,15 @@ void test_answer_incoming_call() {
     caller_cfg.from = "sip:alice@127.0.0.1";
     caller_cfg.local_url = "sip:alice@127.0.0.1:" + std::to_string(caller_port);
 
+    caller_cfg.call_duration = std::chrono::seconds(1);
+
     sip::client::SipClient caller(std::move(caller_cfg));
     CHECK(caller.valid());
 
+    const auto started = std::chrono::steady_clock::now();
     bool placed = caller.call("sip:bob@127.0.0.1:" + std::to_string(callee_port));
+    // The call is held for call_duration before BYE.
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::seconds(1));
 
     callee_thread.join();
 
