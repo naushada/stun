@@ -1,0 +1,23 @@
+services:
+  alice:
+    image: sofia:latest
+    container_name: sip-alice
+    network_mode: host
+    volumes:
+      - ./sip-alice.lua:/app/sip.lua:ro
+    command: ["./build/sip-client", "-a", "serve"]
+    restart: unless-stopped
+
+  bob:
+    image: sofia:latest
+    container_name: sip-bob
+    network_mode: host
+    depends_on:
+      - alice
+    volumes:
+      - ./sip-bob.lua:/app/sip.lua:ro
+    # Replace with your CLI flags for placing a call, or keep in serve/interactive mode:
+    command: ["./build/sip-client", "-a", "call", "-t", "sip:alice@217.217.253.235:5080"]
+    stdin_open: true
+    tty: true
+

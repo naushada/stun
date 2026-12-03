@@ -333,18 +333,21 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
     if (!local_url.empty())
         impl_->url = url_make(impl_->home, local_url.c_str());
 
-    if (impl_->url)
+    if (impl_->url) {
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_URL(impl_->url),
                                 NUTAG_MEDIA_ENABLE(0),
-                                NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
+                                NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
                                 TAG_NULL());
-    else
+        nua_set_params(impl_->nua,
+               NTATAG_SIPFLAGS(MSG_FLG_COMPACT),
+               TAG_END());
+    } else
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_MEDIA_ENABLE(0),
-                                NUTAG_OUTBOUND("natify use_rport options_keepalive no_validate"),
+                                NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
                                 TAG_NULL());
 }
 

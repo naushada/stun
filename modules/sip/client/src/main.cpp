@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -39,17 +40,16 @@ int main(int argc, char** argv) {
     std::string to;
     std::string body;
 
-    static struct option long_opts[] = {
+    static std::vector<struct option> long_opts = {
         {"config", required_argument, nullptr, 'c'},
         {"action", required_argument, nullptr, 'a'},
         {"to",     required_argument, nullptr, 't'},
         {"body",   required_argument, nullptr, 'b'},
-        {"help",   no_argument,       nullptr, 'h'},
-        {nullptr, 0, nullptr, 0},
+        {"help",   no_argument,       nullptr, 'h'}
     };
 
     int c;
-    while ((c = getopt_long(argc, argv, "c:a:t:b:h", long_opts, nullptr)) != -1) {
+    while ((c = getopt_long(argc, argv, "c:a:t:b:h", long_opts.data(), nullptr)) != -1) {
         switch (c) {
             case 'c': config_path = optarg; break;
             case 'a': action = optarg; break;
