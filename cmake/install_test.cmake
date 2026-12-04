@@ -10,6 +10,7 @@ endif()
 
 set(expected
     bin/sip-client
+    bin/softphone-launcher
     bin/stun-client
     bin/stun-server
     bin/turn-server

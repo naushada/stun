@@ -1,6 +1,7 @@
 # Softphone specification
 
-Status: **mostly design; only the message parsing of section 4 is built.** Items marked *Decided* are
+Status: **mostly design; the launcher (section 2) and the message parsing
+(section 4) are built.** Items marked *Decided* are
 settled; *Proposed* ones are suggestions still to be agreed.
 
 ## 1. Goal (Decided)
@@ -17,7 +18,15 @@ The first phase is **voice only**. Video is a later phase (section 8).
 ## 2. Processes (Decided)
 
 A small C program, the launcher, spawns the Java UI and the C++ SIP client and
-sets up the pipes between them.
+sets up the pipes between them. It is built as
+[`softphone-launcher`](launcher/src/launcher.c):
+
+```sh
+softphone-launcher [-g <grace-ms>] <ui command...> -- <client command...>
+```
+
+The SIP client has no control mode yet (section 6), so the two cannot be used
+together so far.
 
 ```text
               launcher (C)
@@ -33,7 +42,7 @@ sets up the pipes between them.
 | UI (Java) | Buttons, wheel, HTTP peer list, shows call state |
 | SIP client (C++, `modules/sip`) | Registration, signalling, NAT traversal, RTP, microphone and speaker |
 
-## 3. Pipes (Proposed)
+## 3. Pipes (Proposed; the launcher does this)
 
 - Two pipes, one per direction.
 - Connected to **stdin and stdout** of both programs: Java cannot easily use
@@ -80,7 +89,13 @@ UTF-8, one message per line, words separated by one space.
   exits; it must not stay in a call nobody can end.
 - The SIP client ignores `SIGPIPE` and handles the write error.
 - Reading and writing pipes must not stall the SIP or audio threads.
-- The launcher stops the surviving program and returns a failing exit status.
+- The launcher stops the surviving program: after end of file it has the grace
+  period (default 5 s) to finish, then gets `SIGTERM`, then `SIGKILL`. `SIGTERM`,
+  `SIGINT` or `SIGHUP` to the launcher stops both, starting at `SIGTERM`.
+- The launcher returns 0 only if both programs exit with 0 on their own, 2 for a
+  usage error, and 1 otherwise.
+- The SIP client must also hang up on `SIGTERM` and `SIGINT`: Ctrl-C in a
+  terminal reaches it directly.
 
 ## 6. What the SIP client needs first
 
