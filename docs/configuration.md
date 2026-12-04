@@ -1,0 +1,176 @@
+# Configuration reference
+
+All settings the programs read, with their defaults. Config files are Lua files
+that return a table. Because they are Lua, they can read environment variables
+with `os.getenv`, which the production files in [`config/`](../config) do.
+
+**Types matter:** a value of the wrong type is ignored and the default is used.
+Write numbers as `5090`, not `"5090"`, and booleans as `true`, not `"true"`.
+Unknown keys are ignored without a warning, so check spelling.
+
+## Command lines
+
+| Program | Usage |
+|---|---|
+| `sip-client` | `-c <file>` config (default `sip.lua`, `-` = stdin); `-a register\|message\|call\|answer\|serve` (default `serve`); `-t <uri>` destination for call/message; `-b <text>` message body; `-h` help |
+| `turn-server` | `[file]` config (default `turn.lua`; `-` or piped input = stdin) |
+| `stun-server` | `[port]` (default `3478`); no config file |
+| `stun-client` | `[host[:port]]` (default `stun.l.google.com:19302`) |
+
+## Environment variables (all programs)
+
+| Variable | Values | Default |
+|---|---|---|
+| `STUN_LOG_BACKEND` | `stderr`, `syslog`, `all` (or `both`) | `stderr` |
+| `STUN_LOG_LEVEL` | `debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency` (also `warn`, `crit`, `emerg`) | `notice` |
+
+An unrecognised value falls back to `stderr` / `notice`.
+
+## sip-client
+
+### Account and signalling
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `from` | string | **required** | Own address, e.g. `sip:alice@example.com` |
+| `registrar` | string | **required** | `sip:user@host:port`; the user part is the account registered |
+| `username` | string | `""` | Digest user. Case-sensitive on the server |
+| `password` | string | `""` | Digest password. Without both, a `401`/`407` cannot be answered |
+| `contact` | string | `""` | Contact sent in REGISTER; empty = Sofia builds it |
+| `local_url` | string | `""` | Bind URL, e.g. `sip:0.0.0.0:5090;transport=udp`. If set, the two keys below are ignored |
+| `local_interface` | string | `""` | Bind to this interface's IPv4 address; empty = the address that routes to `registrar` |
+| `local_port` | number | `5090` | SIP port when `local_url` is empty |
+| `register_refresh_ms` | number | `3600000` | `serve`: requested lifetime (sent in seconds); re-registers at 80% of it |
+
+### Media
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `stun_enabled` | boolean | `false` | Ask a STUN server for the public RTP address and put it in SDP |
+| `stun_server` | string | `stun.l.google.com:19302` | `host[:port]`, port `3478` if omitted |
+| `media_addr` | string | `127.0.0.1` | Address put in SDP when STUN is off or fails. The default only works on one host |
+| `rtp_port_min` | number | `30000` | RTP/RTCP range; RTP takes an even port, RTCP the next |
+| `rtp_port_max` | number | `40000` | Open this range for UDP in the firewall |
+| `call_duration_ms` | number | `10000` | `call`: hang up after this; `0` = wait for the peer to hang up |
+
+### Audio
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `audio_device` | string | `null` | Microphone and speaker. `null` = silence / discard; any other value = the platform default device |
+| `mic_device` | string | `""` | Overrides the microphone. `tone` = 440 Hz test tone |
+| `speaker_device` | string | `""` | Overrides the speaker. `wav:/path.wav` = record to a file (up to 10 minutes, written when the call ends, overwritten by the next) |
+
+A device name other than these does not select that particular device; the
+platform default is used. In a container, real audio also needs the host's
+sound device passed through, which has not been tried.
+
+### Logging
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `log_level` | table | `{}` | Level per module: `sip`, `rtp` (oRTP), `audio`, `client` (STUN queries) |
+| `log_hex` | boolean | `false` | With `sip = "debug"`, add each message's bytes as hex. **Not masked** |
+
+`sip = "debug"` logs every message with digest responses masked, and keeps a
+temporary file of unmasked messages in `/tmp` that grows until exit. Use it for
+troubleshooting, not in normal operation.
+
+## turn-server
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `realm` | string | `stun` | Digest realm |
+| `username` | string | `user` | The single TURN account |
+| `password` | string | `secret` | Its password. **Change it** |
+| `relay_address` | string | `127.0.0.1` | Address given to clients for relayed traffic: use the public IP |
+| `port` | number | `3478` | UDP and TCP listening port |
+| `tls_port` | number | `5349` | TLS port; `0` disables TLS |
+| `tls_cert` | string | `""` | PEM certificate chain |
+| `tls_key` | string | `""` | PEM private key. If either is empty, a self-signed certificate is generated |
+
+**A missing config file is not an error:** the server starts with the defaults
+above, including `user` / `secret`. Check the path.
+
+Relay ports are chosen by the operating system (not configurable), so the
+firewall must allow that range. Lifetimes are fixed: allocation 600 s (client
+may ask up to 3600 s), permission 300 s, channel 600 s.
+
+## Fixed values (not configurable)
+
+| Value | Setting |
+|---|---|
+| Codec | G.711 μ-law (PCMU), 8 kHz mono |
+| Packet size | 20 ms (160 samples) |
+| Jitter buffer | 6 packets (120 ms) |
+| RTP | symmetric: replies go to where packets come from |
+
+## Production deployment
+
+### SIP client
+
+Keep secrets in a file only you can read, for example `/etc/sip-client.env`:
+
+```sh
+SIP_USER=alice
+SIP_PASSWORD=change-me
+SIP_SERVER=sip.example.com:5060
+# optional, with their defaults:
+# SIP_LOCAL_PORT=5090
+# STUN_SERVER=stun.l.google.com:19302
+# RTP_PORT_MIN=30000
+# RTP_PORT_MAX=40000
+# AUDIO_DEVICE=null
+# CALL_DURATION_MS=0
+```
+
+Write values without quotes; Podman and Docker pass quotes through as part of
+the value.
+
+```sh
+sudo chmod 600 /etc/sip-client.env
+sudo podman run -d --name sip-client --init --restart=always --network host \
+  --env-file /etc/sip-client.env \
+  -v "$PWD/config/sip-prod.lua:/app/sip.lua:ro" \
+  sofia:latest ./build/sip-client -a serve
+sudo podman logs -f sip-client        # expect "registered (200)"
+```
+
+A missing required variable stops the client with
+`environment variable ... is not set`. After a reboot, containers started with
+`--restart=always` need `podman-restart.service` enabled (or a systemd unit).
+
+### TURN server
+
+`/etc/turn-server.env`:
+
+```sh
+TURN_REALM=example.com
+TURN_USER=turnuser
+TURN_PASSWORD=change-me
+TURN_RELAY_ADDRESS=203.0.113.10
+# TURN_TLS_CERT=/certs/fullchain.pem
+# TURN_TLS_KEY=/certs/privkey.pem
+```
+
+```sh
+sudo podman run -d --name turn-server --init --restart=always --network host \
+  --env-file /etc/turn-server.env \
+  -v "$PWD/config/turn-prod.lua:/app/turn.lua:ro" \
+  sofia:latest ./build/turn-server turn.lua
+```
+
+For a real certificate, also mount it: `-v /etc/letsencrypt:/certs:ro` with the
+matching paths.
+
+## Before relying on this in production
+
+The configuration cannot fix these:
+
+- **No encryption** of SIP (no TLS) or media (no SRTP).
+- **One call at a time:** a second incoming call replaces the first one's media.
+- **Real audio devices are untested;** only the null, tone and WAV devices.
+- **`serve` mode** cannot answer a challenge to its own BYE after registering.
+- **Both ends behind NAT** needs a relay; the SIP client does not use TURN.
+- **The container runs as root,** and its image includes the build tools.
+- **Clock drift** between sender and sound card is not corrected on long calls.

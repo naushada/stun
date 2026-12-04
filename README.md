@@ -20,6 +20,7 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 
 ## Documentation
 
+- [Configuration reference](docs/configuration.md): every option, defaults and production setup
 - [docs/modules.md](docs/modules.md): what each module does and how.
 - [docs/kamailio-contabo-setup.md](docs/kamailio-contabo-setup.md): SIP server setup.
 - [modules/sip/SPEC.md](modules/sip/SPEC.md), [modules/turn/SPEC.md](modules/turn/SPEC.md): designs.
