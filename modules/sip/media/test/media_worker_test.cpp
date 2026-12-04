@@ -144,6 +144,15 @@ void test_media_worker_send_pacing() {
     std::printf("spacing: bunched=%zu late=%zu\n", bunched, late);
     CHECK(bunched <= 2);
     CHECK(late <= 2);
+
+    // The same health figures the "media stopped" log line reports.
+    std::printf("health: max_tick_gap_ms=%lld late_ticks=%zu capture_dry=%zu\n",
+                static_cast<long long>(worker.max_tick_gap().count()), worker.late_ticks(),
+                worker.capture_dry());
+    CHECK(worker.max_tick_gap() >= std::chrono::milliseconds(19));
+    CHECK(worker.max_tick_gap() < std::chrono::milliseconds(200));
+    CHECK(worker.late_ticks() <= 2);
+    CHECK(worker.capture_dry() <= 3);
 }
 
 }  // namespace

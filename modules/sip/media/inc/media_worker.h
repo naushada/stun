@@ -9,6 +9,7 @@
 
 #include "sip_media.h"
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -56,6 +57,14 @@ public:
     // Packets sent/received (for tests and diagnostics).
     std::size_t packets_sent() const;
     std::size_t packets_received() const;
+
+    // Send-side health of the current or last run, to tell a late 20 ms timer
+    // from late audio capture: the longest wait between ticks, ticks that came
+    // 35 ms or more after the previous one, and ticks (once sending had begun)
+    // that had no full frame to send.
+    std::chrono::milliseconds max_tick_gap() const;
+    std::size_t late_ticks() const;
+    std::size_t capture_dry() const;
 
 private:
     struct Impl;

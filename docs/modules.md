@@ -310,6 +310,9 @@ parse_answer(sdp, addr&, port&)
   frame is held in reserve so that capture timing cannot leave a tick empty
   (adds about 20 ms of delay); a second packet goes out only if three or more
   frames are still waiting.
+- The `media stopped` line also reports `max_tick_gap_ms` (longest wait between
+  send ticks), `late_ticks` (35 ms or more) and `capture_dry` (ticks with no
+  full frame to send), to tell a late timer from late capture.
 - On each readable RTP socket: every waiting packet is received, decoded and
   played. Receive uses oRTP's packet API (`rtp_session_recvm_with_ts`).
 - On stop it logs `media stopped:` with port, remote, `sent`, `received` and

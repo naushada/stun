@@ -36,6 +36,8 @@ constexpr int kMaxPacketsPerEvent = 50;
 // packet) at which one extra packet is sent.
 constexpr std::size_t kMaxPendingFrames = 8;
 constexpr std::size_t kBacklogFrames = 3;
+// A tick this long after the previous one is counted as late.
+constexpr auto kLateTick = std::chrono::milliseconds(35);
 
 }  // namespace
 
@@ -58,6 +60,9 @@ struct MediaWorker::Impl {
     // Stats (media thread writes, signalling thread reads).
     std::atomic<std::size_t> sent{0};
     std::atomic<std::size_t> received{0};
+    std::atomic<std::chrono::milliseconds> max_tick_gap{std::chrono::milliseconds(0)};
+    std::atomic<std::size_t> late_ticks{0};
+    std::atomic<std::size_t> capture_dry{0};
 
     // Owned by the media thread only.
     std::unique_ptr<sip::audio::AudioCapture> capture;
@@ -67,6 +72,8 @@ struct MediaWorker::Impl {
     int16_t pending[kMaxPendingFrames * kFramesPerPacket];  // captured, not sent
     std::size_t pending_fill = 0;
     bool primed = false;  // the reserve frame has been built up
+    bool sending = false;  // at least one packet has gone out
+    std::chrono::steady_clock::time_point last_tick;
 
     void run() {
         framework::EventLoop loop;
@@ -96,6 +103,11 @@ struct MediaWorker::Impl {
         started_at = std::chrono::steady_clock::now();
         pending_fill = 0;
         primed = false;
+        sending = false;
+        last_tick = {};
+        max_tick_gap.store(std::chrono::milliseconds(0));
+        late_ticks.store(0);
+        capture_dry.store(0);
         sent.store(0);
         received.store(0);
         running.store(true);
@@ -116,9 +128,12 @@ struct MediaWorker::Impl {
             std::chrono::steady_clock::now() - started_at);
         SIP_LOG_NOTICE("sip",
                        "media stopped: local rtp port %d, remote %s, sent=%zu "
-                       "received=%zu duration_ms=%lld",
+                       "received=%zu duration_ms=%lld max_tick_gap_ms=%lld "
+                       "late_ticks=%zu capture_dry=%zu",
                        session->local_port(), remote.c_str(), sent.load(),
-                       received.load(), static_cast<long long>(duration.count()));
+                       received.load(), static_cast<long long>(duration.count()),
+                       static_cast<long long>(max_tick_gap.load().count()),
+                       late_ticks.load(), capture_dry.load());
     }
 
     // Capture -> u-law encode -> send, one packet per 20 ms tick. Capture runs
@@ -127,20 +142,37 @@ struct MediaWorker::Impl {
     // goes out only when the backlog grows, so delay cannot build up.
     void on_tick() {
         if (!running.load() || !capture) return;
+        note_tick();
         // Non-blocking: never stall the media event loop for an audio frame.
         constexpr std::size_t kCapacity = kMaxPendingFrames * kFramesPerPacket;
         pending_fill += capture->try_read(pending + pending_fill,
                                           kCapacity - pending_fill);
         if (!primed) {
-            if (pending_fill < 2 * kFramesPerPacket) return;
+            if (pending_fill < 2 * kFramesPerPacket) {
+                if (sending) capture_dry.fetch_add(1);
+                return;
+            }
             primed = true;
         }
         if (pending_fill < kFramesPerPacket) {
             primed = false;  // ran dry: rebuild the reserve
+            capture_dry.fetch_add(1);
             return;
         }
+        sending = true;
         send_frame();
         if (pending_fill >= kBacklogFrames * kFramesPerPacket) send_frame();
+    }
+
+    void note_tick() {
+        const auto now = std::chrono::steady_clock::now();
+        if (last_tick != std::chrono::steady_clock::time_point{}) {
+            const auto gap =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick);
+            if (gap > max_tick_gap.load()) max_tick_gap.store(gap);
+            if (gap >= kLateTick) late_ticks.fetch_add(1);
+        }
+        last_tick = now;
     }
 
     void send_frame() {
@@ -254,6 +286,18 @@ std::size_t MediaWorker::packets_sent() const {
 
 std::size_t MediaWorker::packets_received() const {
     return impl_->received.load();
+}
+
+std::chrono::milliseconds MediaWorker::max_tick_gap() const {
+    return impl_->max_tick_gap.load();
+}
+
+std::size_t MediaWorker::late_ticks() const {
+    return impl_->late_ticks.load();
+}
+
+std::size_t MediaWorker::capture_dry() const {
+    return impl_->capture_dry.load();
 }
 
 }  // namespace sip::media
