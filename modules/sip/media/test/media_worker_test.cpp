@@ -79,11 +79,68 @@ void test_media_worker_packet_rate() {
     }
 }
 
+// Networks deliver packets bunched together; every one must still be counted.
+void test_media_worker_counts_bursts() {
+    sip::media::MediaSession peer(0);
+    sip::media::MediaWorker worker;
+    worker.set_audio("null", "null");
+    CHECK(worker.set_media(0, "127.0.0.1", peer.local_port()));
+    peer.set_remote("127.0.0.1", worker.local_port());
+    CHECK(worker.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const uint8_t frame[160] = {0};
+    constexpr int kBursts = 20;
+    constexpr int kPerBurst = 5;  // 100 ms of audio at once
+    for (int b = 0; b < kBursts; ++b) {
+        for (int i = 0; i < kPerBurst; ++i) peer.send(frame, sizeof(frame));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    worker.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    std::printf("burst: sent=%d received=%zu\n", kBursts * kPerBurst,
+                worker.packets_received());
+    CHECK(worker.packets_received() == kBursts * kPerBurst);
+}
+
+// 5 s of audio is 250 packets of 160 samples: no short frames, no skipped ones.
+void test_media_worker_send_pacing() {
+    sip::media::MediaSession peer(0);
+    sip::media::MediaWorker worker;
+    worker.set_audio("null", "null");
+    CHECK(worker.set_media(0, "127.0.0.1", peer.local_port()));
+
+    std::size_t got = 0;
+    std::size_t short_frames = 0;
+    uint8_t buf[2048];
+    CHECK(worker.start());
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < end) {
+        const int n = peer.try_receive(buf, sizeof(buf));
+        if (n > 0) {
+            ++got;
+            if (n != 160) ++short_frames;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    worker.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    std::printf("pacing: sent=%zu peer_got=%zu short=%zu\n", worker.packets_sent(), got,
+                short_frames);
+    CHECK(worker.packets_sent() >= 245 && worker.packets_sent() <= 255);
+    CHECK(short_frames == 0);
+}
+
 }  // namespace
 
 int main() {
     test_media_worker_loopback();
     test_media_worker_packet_rate();
+    test_media_worker_counts_bursts();
+    test_media_worker_send_pacing();
 
     if (failures == 0) {
         std::printf("All media worker tests passed.\n");

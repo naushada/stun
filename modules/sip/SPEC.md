@@ -127,10 +127,10 @@ Requirements:
 - **Disable the jitter buffer**: `rtp_session_enable_jitter_buffer(session, 0)`.
   oRTP 4.x enables it by default and holds packets back until the nominal delay
   elapses, which makes a synchronous roundtrip test appear to receive nothing.
-- `rtp_session_recv_with_ts()` dereferences its `have_more` argument
-  unconditionally (never pass `nullptr`), and skips the socket read when the
-  same `user_ts` is passed twice in a row — pass a fresh monotonic timestamp
-  each call.
+- Receive with `rtp_session_recvm_with_ts()` (one packet per call), not
+  `rtp_session_recv_with_ts()`: the latter reads by timestamp range and lost 80
+  of 100 packets sent in bursts. Pass a fresh monotonic `user_ts` each call and
+  drain until it returns nothing.
 - `rtp_session_set_local_addr(..., rtcp_port=-1)` binds RTCP to a random port
   (not `rtp+1`); use `rtp_session_get_local_port()` for the RTP port.
 

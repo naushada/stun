@@ -29,6 +29,8 @@ enum Command : uint8_t {
 
 constexpr std::size_t kFramesPerPacket = 160;  // 20 ms of 8 kHz PCMU
 constexpr auto kSendInterval = std::chrono::milliseconds(20);
+// Bounds one callback, so a flood cannot starve the command channel.
+constexpr int kMaxPacketsPerEvent = 50;
 
 }  // namespace
 
@@ -57,6 +59,8 @@ struct MediaWorker::Impl {
     std::unique_ptr<sip::audio::AudioPlayback> playback;
     int timer_handle = 0;
     std::chrono::steady_clock::time_point started_at;
+    int16_t frame[kFramesPerPacket];  // captured audio awaiting a full packet
+    std::size_t frame_fill = 0;
 
     void run() {
         framework::EventLoop loop;
@@ -84,6 +88,7 @@ struct MediaWorker::Impl {
         loop.add_read(session->rtp_socket(), [this](int) { on_rtp(); });
         timer_handle = loop.add_timer(kSendInterval, [this] { on_tick(); });
         started_at = std::chrono::steady_clock::now();
+        frame_fill = 0;
         sent.store(0);
         received.store(0);
         running.store(true);
@@ -109,28 +114,37 @@ struct MediaWorker::Impl {
                        received.load(), static_cast<long long>(duration.count()));
     }
 
-    // Capture -> u-law encode -> send (driven by the 20 ms timer).
+    // Capture -> u-law encode -> send (driven by the 20 ms timer). Only whole
+    // packets are sent, and every one that is ready: a late or early tick must
+    // neither split a frame nor leave a backlog behind.
     void on_tick() {
-        if (!running.load()) return;
-        int16_t pcm[kFramesPerPacket];
-        // Non-blocking: never stall the media event loop for an audio frame.
-        const std::size_t n = capture ? capture->try_read(pcm, kFramesPerPacket) : 0;
-        if (n == 0) return;
-        uint8_t ulaw[kFramesPerPacket];
-        sip::audio::linear_to_ulaw(pcm, ulaw, n);
-        if (session->send(ulaw, n) > 0) sent.fetch_add(1);
+        if (!running.load() || !capture) return;
+        for (int packets = 0; packets < kMaxPacketsPerEvent; ++packets) {
+            // Non-blocking: never stall the media event loop for an audio frame.
+            frame_fill += capture->try_read(frame + frame_fill,
+                                            kFramesPerPacket - frame_fill);
+            if (frame_fill < kFramesPerPacket) return;
+            uint8_t ulaw[kFramesPerPacket];
+            sip::audio::linear_to_ulaw(frame, ulaw, kFramesPerPacket);
+            frame_fill = 0;
+            if (session->send(ulaw, kFramesPerPacket) > 0) sent.fetch_add(1);
+        }
     }
 
-    // Receive -> u-law decode -> play (driven by RTP socket readability).
+    // Receive -> u-law decode -> play (driven by RTP socket readability). Takes
+    // every waiting packet: packets arrive bunched, and one per event would
+    // leave the rest behind.
     void on_rtp() {
         if (!running.load()) return;
         uint8_t ulaw[2048];
-        const int n = session->try_receive(ulaw, sizeof(ulaw));
-        if (n <= 0) return;
         int16_t pcm[2048];
-        sip::audio::ulaw_to_linear(ulaw, pcm, static_cast<std::size_t>(n));
-        if (playback) playback->try_write(pcm, static_cast<std::size_t>(n));
-        received.fetch_add(1);
+        for (int packets = 0; packets < kMaxPacketsPerEvent; ++packets) {
+            const int n = session->try_receive(ulaw, sizeof(ulaw));
+            if (n <= 0) return;
+            sip::audio::ulaw_to_linear(ulaw, pcm, static_cast<std::size_t>(n));
+            if (playback) playback->try_write(pcm, static_cast<std::size_t>(n));
+            received.fetch_add(1);
+        }
     }
 };
 

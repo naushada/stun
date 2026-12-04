@@ -122,6 +122,20 @@ RtpSession* bind_pair(PortRange range) {
     return nullptr;
 }
 
+// Take the next RTP packet and copy its payload; 0 when none is waiting. This
+// is the packet API on purpose: rtp_session_recv_with_ts() reads by timestamp
+// range, which lost 80 of 100 packets that arrived in bunches.
+int next_payload(RtpSession* session, uint32_t user_ts, uint8_t* data, size_t max_len) {
+    mblk_t* packet = rtp_session_recvm_with_ts(session, user_ts);
+    if (!packet) return 0;
+    unsigned char* payload = nullptr;
+    int n = rtp_get_payload(packet, &payload);
+    if (n > static_cast<int>(max_len)) n = static_cast<int>(max_len);
+    if (n > 0) std::memcpy(data, payload, static_cast<size_t>(n));
+    freemsg(packet);
+    return n > 0 ? n : 0;
+}
+
 }  // namespace
 
 struct MediaSession::Impl {
@@ -192,16 +206,12 @@ int MediaSession::receive(uint8_t* data, size_t max_len) {
     if (!impl_->session) return -1;
 
     // Non-blocking receive with a bounded wait, so the caller gets blocking-like
-    // semantics without oRTP's scheduler thread. oRTP dereferences have_more
-    // unconditionally, and skips the socket read if the same user timestamp is
-    // passed twice in a row, so hand it a fresh monotonic timestamp each try.
+    // semantics without oRTP's scheduler thread. oRTP skips the socket read if
+    // the same user timestamp is passed twice, so hand it a fresh one each try.
     constexpr auto kPollInterval = std::chrono::milliseconds(1);
     constexpr int kMaxAttempts = 500;  // ~500 ms total
-    int have_more = 0;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        int n = rtp_session_recv_with_ts(impl_->session, data,
-                                         static_cast<int>(max_len), impl_->recv_ts++,
-                                         &have_more);
+        const int n = next_payload(impl_->session, impl_->recv_ts++, data, max_len);
         if (n > 0) return n;
         std::this_thread::sleep_for(kPollInterval);
     }
@@ -210,10 +220,7 @@ int MediaSession::receive(uint8_t* data, size_t max_len) {
 
 int MediaSession::try_receive(uint8_t* data, size_t max_len) {
     if (!impl_->session) return -1;
-    int have_more = 0;
-    int n = rtp_session_recv_with_ts(impl_->session, data, static_cast<int>(max_len),
-                                     impl_->recv_ts++, &have_more);
-    return n > 0 ? n : 0;
+    return next_payload(impl_->session, impl_->recv_ts++, data, max_len);
 }
 
 }  // namespace sip::media

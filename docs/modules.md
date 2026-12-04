@@ -306,8 +306,10 @@ parse_answer(sdp, addr&, port&)
 
 **`MediaWorker`** runs media on its own thread so it cannot stall signalling.
 - The signalling thread sends start/stop over a socket pair.
-- Every 20 ms: capture → G.711 encode → send.
-- On each readable RTP socket: receive → decode → play.
+- Every 20 ms: capture → G.711 encode → send. Only whole 160-sample packets,
+  and all that are ready.
+- On each readable RTP socket: every waiting packet is received, decoded and
+  played. Receive uses oRTP's packet API (`rtp_session_recvm_with_ts`).
 - On stop it logs `media stopped:` with port, remote, `sent`, `received` and
   duration. The remote shown is the SDP one, not the switched one.
 
@@ -328,11 +330,11 @@ start()  ── kStart ───────────────────
                                            add_read(rtp socket → on_rtp())
                                            add_timer(20 ms → on_tick())
 
-                          on_tick():  AudioCapture::try_read()
+                          on_tick():  AudioCapture::try_read() until 160 samples
                                       → linear_to_ulaw() → MediaSession::send()
                                       → rtp_session_send_with_ts()
-                          on_rtp():   MediaSession::try_receive()
-                                      → rtp_session_recv_with_ts()
+                          on_rtp():   MediaSession::try_receive(), until empty
+                                      → rtp_session_recvm_with_ts()
                                         (symmetric RTP switches destination here)
                                       → ulaw_to_linear() → AudioPlayback::try_write()
 
@@ -377,9 +379,10 @@ WAV       read_wav() / write_wav()      only used by tests today
 
 ## Known gaps
 
-- Roughly 5–10% of packets were not counted in a call over the internet; cause
-  unknown.
-- RTCP behind NAT is unverified.
+- Packet loss seen over the internet was traced to the client (bunched packets);
+  the fix is tested on loopback, not yet on a real call.
+- RTCP: the server-side switch to the real source was seen in a capture;
+  delivery back to the NATed side is unverified.
 - Both clients behind NAT need a relay; the client cannot use TURN yet.
 - A client cannot answer a challenge on its own BYE after having registered
   (one retry flag is shared by all requests).
