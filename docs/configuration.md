@@ -81,16 +81,17 @@ troubleshooting, not in normal operation.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `realm` | string | `stun` | Digest realm |
-| `username` | string | `user` | The single TURN account |
-| `password` | string | `secret` | Its password. **Change it** |
+| `username` | string | **required** | The single TURN account |
+| `password` | string | **required** | Its password |
 | `relay_address` | string | `127.0.0.1` | Address given to clients for relayed traffic: use the public IP |
 | `port` | number | `3478` | UDP and TCP listening port |
 | `tls_port` | number | `5349` | TLS port; `0` disables TLS |
 | `tls_cert` | string | `""` | PEM certificate chain |
 | `tls_key` | string | `""` | PEM private key. If either is empty, a self-signed certificate is generated |
 
-**A missing config file is not an error:** the server starts with the defaults
-above, including `user` / `secret`. Check the path.
+The server refuses to start without `username` and `password`, which also
+catches a wrong config path. The sample `turn.lua` sets `user` / `secret` for
+local testing: never use it on a public host.
 
 Relay ports are chosen by the operating system (not configurable), so the
 firewall must allow that range. Lifetimes are fixed: allocation 600 s (client

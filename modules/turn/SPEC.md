@@ -324,8 +324,8 @@ return {
 | `port` | int | `3478` | client-facing UDP+TCP port |
 | `relay_address` | string | `127.0.0.1` | IP advertised in `XOR-RELAYED-ADDRESS` |
 | `realm` | string | `stun` | long-term-credential realm |
-| `username` | string | `user` | long-term credential |
-| `password` | string | `secret` | long-term credential |
+| `username` | string | required | long-term credential; the server refuses to start without it |
+| `password` | string | required | long-term credential; the server refuses to start without it |
 | `tls_port` | int | `5349` | TLS (TURNS) port; `0` disables |
 | `tls_cert` | string | `""` | PEM certificate path (empty ⇒ self-signed) |
 | `tls_key` | string | `""` | PEM private-key path (empty ⇒ self-signed) |

@@ -44,10 +44,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // No built-in credentials: a missing file loads as an empty config, which
+    // must not start an open relay with a well-known password.
+    const std::string username = cfg.string("username").value_or("");
+    const std::string password = cfg.string("password").value_or("");
+    if (username.empty() || password.empty()) {
+        STUN_LOG_ERROR("turn", "config requires 'username' and 'password' "
+                               "(is the config path right?)");
+        return 1;
+    }
+
     stun::turn::server::TurnConfig config;
     config.realm = cfg.string("realm").value_or("stun");
-    config.username = cfg.string("username").value_or("user");
-    config.password = cfg.string("password").value_or("secret");
+    config.username = username;
+    config.password = password;
     config.relay_address = cfg.string("relay_address").value_or("127.0.0.1");
     config.port = static_cast<uint16_t>(cfg.integer("port").value_or(3478));
     config.tls_port = static_cast<uint16_t>(cfg.integer("tls_port").value_or(5349));
