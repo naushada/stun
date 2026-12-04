@@ -1,0 +1,99 @@
+# Softphone specification
+
+Status: **design only, nothing here is built.** Items marked *Decided* are
+settled; *Proposed* ones are suggestions still to be agreed.
+
+## 1. Goal (Decided)
+
+A lightweight softphone with a Java user interface:
+
+- two buttons: **Call** and **Disconnect**;
+- a **wheel** to select the peer;
+- the peer list is filled by the softphone from an **HTTP query**;
+- Call rings the peer selected on the wheel.
+
+## 2. Processes (Decided)
+
+A small C program, the launcher, spawns the Java UI and the C++ SIP client and
+sets up the pipes between them.
+
+```text
+              launcher (C)
+              spawns both, creates 2 pipes
+             /                          \
+   Java UI  ───── commands ─────▶  C++ SIP client
+            ◀──── events ───────
+```
+
+| Part | Does |
+|---|---|
+| Launcher (C) | Creates the pipes, starts both programs, cleans up |
+| UI (Java) | Buttons, wheel, HTTP peer list, shows call state |
+| SIP client (C++, `modules/sip`) | Registration, signalling, NAT traversal, RTP, microphone and speaker |
+
+## 3. Pipes (Proposed)
+
+- Two pipes, one per direction.
+- Connected to **stdin and stdout** of both programs: Java cannot easily use
+  other inherited descriptors.
+- **Logs go to stderr** (the C++ logger's default). Nothing else may be written
+  to stdout by either program.
+- Each process closes the pipe ends it does not use, otherwise end of file is
+  never seen.
+
+## 4. Messages (Proposed)
+
+UTF-8, one message per line ending in `\n`, words separated by one space.
+
+| Java to C++ | Meaning |
+|---|---|
+| `CALL <sip-uri>` | Call the peer |
+| `HANGUP` | End or cancel the current call |
+| `QUIT` | Hang up, unregister and exit |
+
+| C++ to Java | Meaning |
+|---|---|
+| `REGISTERED` | Registration succeeded |
+| `REGISTER_FAILED <code>` | Registration refused or failed |
+| `RINGING` | The peer is ringing |
+| `CONNECTED` | The call is up |
+| `ENDED <reason>` | The call finished, failed or was cancelled |
+| `ERROR <text>` | For example: no microphone, unknown command |
+
+`<text>` and `<reason>` run to the end of the line.
+
+## 5. Failures (Proposed)
+
+- Either side dies: the other sees end of file. The SIP client hangs up and
+  exits; it must not stay in a call nobody can end.
+- The SIP client ignores `SIGPIPE` and handles the write error.
+- Reading and writing pipes must not stall the SIP or audio threads.
+- The launcher stops the surviving program and returns a failing exit status.
+
+## 6. What the SIP client needs first
+
+| Needed | Today |
+|---|---|
+| Control mode: stay registered and take commands from stdin | Peer is fixed on the command line, one call per run |
+| Hang up at any moment | The caller hangs up only when its timer ends or the peer does |
+| Report call state as events | State appears only in the log |
+| Real microphone and speaker | Opens ALSA; never tried on real hardware (see [configuration](../docs/configuration.md#real-audio-in-production)) |
+| Echo cancellation, or require a headset | None |
+
+The control mode and hang-up can be tested by feeding commands through a pipe,
+without Java or a sound card. Start there, tests first.
+
+## 7. Open questions
+
+1. **Incoming calls:** must the softphone receive them? If so, add
+   `INCOMING <sip-uri>` and a way to answer (perhaps the Call button).
+2. **Target hardware and OS**, and what drives the wheel (touch, mouse, a
+   physical knob).
+3. **HTTP peer list:** URL, authentication, response format, refresh interval,
+   and what to show when it fails.
+4. **Configuration:** how the account and password reach the client (today:
+   environment variables, see [configuration](../docs/configuration.md)); the
+   launcher would pass them on.
+5. Java version and UI toolkit.
+6. Whether the softphone runs in a container (sound card and display must then
+   be passed in) or directly on the device.
