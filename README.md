@@ -18,6 +18,12 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 - Built-in leveled logging library with syslog semantics (see [Logging](#logging)).
 - Appliance log shipping via chrony + syslog-ng (see [Log shipping](#log-shipping-appliance)).
 
+## Documentation
+
+- [docs/modules.md](docs/modules.md): what each module does and how.
+- [docs/kamailio-contabo-setup.md](docs/kamailio-contabo-setup.md): SIP server setup.
+- [modules/sip/SPEC.md](modules/sip/SPEC.md), [modules/turn/SPEC.md](modules/turn/SPEC.md): designs.
+
 ## Layout
 
 ```
@@ -172,7 +178,7 @@ between a client and permitted peers.
 Supported: `Allocate`, `Refresh`, `CreatePermission`, `ChannelBind`, `Send`
 indications, `Data` indications, and `ChannelData`. See
 [modules/turn/SPEC.md](modules/turn/SPEC.md) for the design and the current
-deferrals (v1 is UDP-only, unauthenticated, IPv4-only).
+deferrals (requests use long-term credentials; IPv4 only).
 
 The relay address and ports live in `turn.lua` (mounted read-only by
 `run.sh turn`). The container uses host networking: each allocation binds an

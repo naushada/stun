@@ -248,83 +248,57 @@ client log.
 
 ---
 
-## Phase B — registration auth (MariaDB + auth_db)
+## Phase B — digest auth (MariaDB/MySQL + auth_db)
 
-Adds digest auth so only known subscribers register. Set `username` and
-`password` in the client's Lua config (`modules/sip/SPEC.md` §4.1).
-
-`scripts/setup-kamailio-phase-a.sh` installs a **no-auth** config on port 5080.
-Re-running it overwrites `kamailio.cfg`, removing any auth added by hand (a
-`.bak` copy is kept).
-
-Install the DB and the MySQL modules, then create the database and user:
+`scripts/setup-kamailio-phase-a.sh` installs this (despite its name): Kamailio
+on port 5080 with persistent `usrloc`, digest auth, NAT handling and flood
+protection. Its generated config passes `kamailio -c` on 6.1.6. It has **not**
+been run end to end, and it was rebuilt from parts of the live server's config,
+so compare the two before running it on a configured server: it overwrites
+`/etc/kamailio/kamailio.cfg` (keeping a `.bak` copy).
 
 ```bash
-sudo apt install -y mariadb-server kamailio-mysql-modules
-sudo mariadb -e "CREATE DATABASE kamailio;
-  CREATE USER 'kamailio'@'localhost' IDENTIFIED BY '<kamailio-password>';
-  GRANT ALL ON kamailio.* TO 'kamailio'@'localhost';"
+scp scripts/setup-kamailio-phase-a.sh VPS_IP:/tmp/
+ssh VPS_IP 'sudo bash /tmp/setup-kamailio-phase-a.sh VPS_IP'
+ssh VPS_IP "sudo kamctl add alice '<password>' && sudo kamctl add bob '<password>'"
 ```
 
-`/etc/kamailio/kamctlrc` — uncomment and set:
+Change the default database passwords at the top of the script before a real
+deployment.
 
-```
-DBENGINE=MYSQL
-DBHOST=localhost
-DBNAME=kamailio
-DBRWUSER=kamailio
-DBRWPW="<kamailio-password>"
-SIP_DOMAIN=example.com
-```
+### Settings that matter, and what breaks without them
 
-Create the schema and a subscriber (`kamdbctl` connects as DB root, so run it
-with sudo to use MariaDB's unix_socket auth):
+| Setting | Why | Symptom if wrong |
+|---|---|---|
+| `alias="VPS_IP:5080"` (with port) | A client on the server itself (`VPS_IP:5090`) must not count as `myself` | BYE gets `404 Not here` |
+| `$fd == "VPS_IP"` in `route[AUTH]` | `from_uri==myself` stops matching a port-less `From` once `alias` has a port | Calls accepted **without a password** |
+| `route(AUTH)` below the `has_totag()` block | In-dialog requests must not be challenged; an ACK cannot be | ACK dropped, BYE gets `407` |
+| `if (is_method("CANCEL")) return;` | CANCEL cannot be challenged | Cancelled calls keep ringing |
+| Lower-case users, same spelling as the URI | `auth_check(…, "1")` compares them case-sensitively | `401`/`407` with a correct password |
+| `ufw allow 30000:40000/udp` | RTP/RTCP of a client running on the server | That client receives no media |
+
+In-dialog requests that pass `loose_route()` are relayed without
+authentication, as in Kamailio's stock config.
+
+After any change, check all three: a REGISTER without credentials gets `401`, a
+call gets `407` and then `200`, and its BYE gets `200`.
 
 ```bash
-sudo kamdbctl create
-sudo kamctl add alice secret123
+sudo kamailio -c -f /etc/kamailio/kamailio.cfg && sudo systemctl restart kamailio
 ```
 
-Then in `kamailio.cfg`:
+### Running a client on the server
 
-```
-#!define DBURL "mysql://kamailio:<kamailio-password>@localhost/kamailio"
-
-loadmodule "db_mysql.so"
-loadmodule "auth.so"
-loadmodule "auth_db.so"
-
-modparam("usrloc", "db_url", DBURL)
-modparam("usrloc", "db_mode", 2)
-modparam("auth_db", "db_url", DBURL)
-modparam("auth_db", "calculate_ha1", 1)
-modparam("auth_db", "password_column", "password")
+```bash
+sudo podman build -t sofia:latest .
+sudo podman run --rm --init --name alice --network host \
+  -v ~/sip-alice.lua:/app/sip.lua:ro \
+  sofia:latest ./build/sip-client -a serve
 ```
 
-And gate REGISTER on auth:
-
-```
-    if (is_method("REGISTER")) {
-        if (!auth_check("$fd", "subscriber", "1")) {
-            auth_challenge("$fd", "0");
-            exit;
-        }
-        if (!save("location")) sl_reply_error();
-        exit;
-    }
-```
-
-Re-validate and restart (`kamailio -c`, `systemctl restart kamailio`).
-
-Check the following:
-
-- `calculate_ha1 = 1` with `password_column = "password"` needs plaintext
-  passwords in `subscriber`. If `kamdbctl` stored only hashes, use
-  `calculate_ha1 = 0` and `password_column = "ha1"`.
-- The snippet above gates REGISTER only. To authenticate calls, challenge
-  initial INVITE/MESSAGE too (`auth_challenge` sends `401`; `proxy_challenge`
-  sends `407`).
-- Confirm it is live: a REGISTER without credentials must get `401`, not `200`.
+`--init` makes Ctrl-C stop the client. In `sip-alice.lua` set
+`local_url = "sip:VPS_IP:5090;transport=udp"`. The file holds a password:
+`chmod 600`.
 
 ---
 
@@ -383,6 +357,6 @@ which matches `--listen-ng`. The RTP port range must match the
 - [ ] `kamailio -c` passes; service enabled and listening on 5060 udp/tcp
 - [ ] Verify `sip-client ... -a register` → 200 OK
 - [ ] (B) `mariadb-server` + `kamailio-mysql-modules`, `kamdbctl create`, `kamctl add`
-- [ ] (B) `auth`/`auth_db` in config + client digest auth
+- [ ] (B) auth settings in the table above + `username`/`password` in client configs
 - [ ] (C) RTPEngine container + `nathelper`/`rtpengine` in config
 - [ ] (D) DNS A record + certbot + `tls.so` + SIPS

@@ -2,7 +2,11 @@
 set -euo pipefail
 
 # ==============================================================================
-# Kamailio Phase A Bootstrap Script (Ubuntu 24.04 + MySQL 8.0)
+# Kamailio bootstrap script (Ubuntu 24.04 + MySQL 8.0): registrar/proxy with
+# digest auth. WARNING: it overwrites /etc/kamailio/kamailio.cfg (a .bak copy
+# is kept). Compare with a hand-edited live config before running it.
+# - Digest auth (auth_db, "subscriber" table) on REGISTER and new requests
+# - Flood protection (pike + htable ban list)
 # - Listens on UDP/TCP 5080 with advertise <SERVER_IP>:5080 (bypasses router SIP ALG)
 # - Persistent usrloc (db_mode = 2) in MySQL 8.0
 # - Single-contact replacement (max_contacts = 1, save("location", "0x04"))
@@ -81,7 +85,9 @@ children=4
 
 listen=udp:0.0.0.0:${SIP_PORT} advertise ${SERVER_IP}:${SIP_PORT}
 listen=tcp:0.0.0.0:${SIP_PORT} advertise ${SERVER_IP}:${SIP_PORT}
-alias="${SERVER_IP}"
+# The port is required. Without it a client on this host (e.g. ${SERVER_IP}:5090)
+# counts as "myself" and loose_route() answers its BYE with 404.
+alias="${SERVER_IP}:${SIP_PORT}"
 
 loadmodule "db_mysql.so"
 loadmodule "jsonrpcs.so"
@@ -99,6 +105,24 @@ loadmodule "siputils.so"
 loadmodule "xlog.so"
 loadmodule "sanity.so"
 loadmodule "nathelper.so"
+loadmodule "auth.so"
+loadmodule "auth_db.so"
+loadmodule "uri_db.so"
+loadmodule "pike.so"
+loadmodule "htable.so"
+
+# --- Digest auth ---
+# ha1 is what kamctl stores, so no plaintext password column is needed.
+modparam("auth_db", "db_url", "mysql://${DB_RO_USER}:${DB_RO_PASS}@localhost/${DB_NAME}")
+modparam("auth_db", "calculate_ha1", 0)
+modparam("auth_db", "password_column", "ha1")
+modparam("uri_db", "db_url", "mysql://${DB_RO_USER}:${DB_RO_PASS}@localhost/${DB_NAME}")
+
+# --- Flood protection ---
+modparam("pike", "sampling_time_unit", 2)
+modparam("pike", "reqs_density_per_unit", 30)
+modparam("pike", "remove_latency", 4)
+modparam("htable", "htable", "ipban=>size=8;autoexpire=300;")
 
 # --- JSONRPC / kamctl FIFO ---
 modparam("jsonrpcs", "transport", 6)
@@ -126,6 +150,17 @@ modparam("nathelper", "sipping_bflag", 7)
 modparam("nathelper", "sipping_from", "sip:pinger@${SERVER_IP}")
 
 request_route {
+    # 0. Block banned flooders immediately
+    if (\$sht(ipban=>\$si) != \$null) {
+        exit;
+    }
+
+    if (!pike_check_req()) {
+        xlog("L_ALERT", "PIKE flood detected from \$si:\$sp - banning for 300s\n");
+        \$sht(ipban=>\$si) = 1;
+        exit;
+    }
+
     if (!mf_process_maxfwd_header("10")) {
         sl_send_reply("483", "Too Many Hops");
         exit;
@@ -153,15 +188,7 @@ request_route {
         }
     }
 
-    # 2. Handle REGISTER (0x04 replaces older contact for same AOR)
-    if (is_method("REGISTER")) {
-        if (!save("location", "0x04")) {
-            sl_reply_error();
-        }
-        exit;
-    }
-
-    # 3. Handle in-dialog requests (ACK, BYE, re-INVITE)
+    # 2. Handle in-dialog requests (ACK, BYE, re-INVITE)
     if (has_totag()) {
         if (loose_route()) {
             if (is_method("BYE|ACK|INVITE")) {
@@ -182,7 +209,19 @@ request_route {
         exit;
     }
 
-    # 4. Initial out-of-dialog requests (INVITE, MESSAGE, etc.)
+    # 3. Authenticate new requests. This must stay below the in-dialog block:
+    # an ACK cannot be challenged, so authenticating it drops it.
+    route(AUTH);
+
+    # 4. Handle REGISTER (0x04 replaces older contact for same AOR)
+    if (is_method("REGISTER")) {
+        if (!save("location", "0x04")) {
+            sl_reply_error();
+        }
+        exit;
+    }
+
+    # 5. Initial out-of-dialog requests (INVITE, MESSAGE, etc.)
     if (\$rU == \$null) {
         sl_send_reply("484", "Address Incomplete");
         exit;
@@ -203,6 +242,29 @@ request_route {
     }
 
     route(RELAY);
+}
+
+route[AUTH] {
+    if (is_method("CANCEL")) return;
+
+    # Compare the From domain itself: "from_uri==myself" stops matching a From
+    # without a port once alias carries one, silently disabling auth for calls.
+    if (is_method("REGISTER") || \$fd == "${SERVER_IP}") {
+        # Challenge REGISTER with 401 and INVITE/etc. with 407
+        if (!auth_check("\$fd", "subscriber", "1")) {
+            auth_challenge("\$fd", "0");
+            exit;
+        }
+        # Prevent authenticated users from spoofing another user's From header
+        if (!is_method("REGISTER|PUBLISH")) {
+            if (!check_from()) {
+                sl_send_reply("403", "Forbidden - Spoofed From");
+                exit;
+            }
+        }
+        consume_credentials();
+    }
+    return;
 }
 
 route[RELAY] {
@@ -229,6 +291,7 @@ echo "==> [5/6] Configuring UFW firewall rules (if UFW is active)..."
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
     ufw allow ${SIP_PORT}/udp
     ufw allow ${SIP_PORT}/tcp
+    ufw allow 30000:40000/udp   # RTP/RTCP range of a client on this host
 fi
 
 echo "==> [6/6] Validating config and restarting Kamailio..."
@@ -237,7 +300,8 @@ systemctl enable --now kamailio
 systemctl restart kamailio
 
 echo "=============================================================================="
-echo "SUCCESS: Kamailio Phase A is running on ${SERVER_IP}:${SIP_PORT} (UDP & TCP)"
+echo "SUCCESS: Kamailio is running on ${SERVER_IP}:${SIP_PORT} (UDP & TCP)"
+echo "Add users (lower case):     sudo kamctl add alice '<password>'"
 echo "Check active registrations: sudo kamctl ul show"
 echo "Check MySQL persistence:    sudo mysql -e 'SELECT username,contact,received,cflags,expires FROM kamailio.location;'"
 echo "=============================================================================="
