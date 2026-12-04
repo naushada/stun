@@ -89,6 +89,61 @@ sound device passed through, which has not been tried.
 temporary file of unmasked messages in `/tmp` that grows until exit. Use it for
 troubleshooting, not in normal operation.
 
+### Annotated example: what is needed when
+
+```lua
+return {
+    -- ALWAYS needed
+    from = "sip:alice@example.com",
+    registrar = "sip:alice@example.com:5060",
+
+    -- Needed when the server challenges with 401/407 (digest authentication)
+    username = "alice",
+    password = assert(os.getenv("SIP_PASSWORD"), "SIP_PASSWORD is not set"),
+
+    -- Needed only to fix the local port, e.g. a second client on the same host
+    -- (give each its own port) or a firewall rule that expects one
+    local_url = "sip:0.0.0.0:5090;transport=udp",
+    -- Needed only without local_url, on a host with several interfaces
+    -- local_interface = "eth0",
+    -- local_port = 5090,
+    -- Needed only if the server must see a particular Contact
+    -- contact = "sip:alice@203.0.113.5:5090",
+
+    -- Needed with `-a serve` when behind NAT, or when the server limits the
+    -- registration lifetime (milliseconds)
+    register_refresh_ms = 300000,
+
+    -- Needed when behind NAT (also harmless on a public host)
+    stun_enabled = true,
+    -- Needed only to use your own STUN server
+    -- stun_server = "stun.example.com:3478",
+    -- Needed when STUN is off and the peer is on another machine
+    -- media_addr = "203.0.113.5",
+
+    -- Needed when the firewall allows a different UDP range
+    -- rtp_port_min = 30000,
+    -- rtp_port_max = 40000,
+
+    -- Needed with `-a call`: how long to hold it (0 = until the peer hangs up)
+    call_duration_ms = 10000,
+
+    -- Needed only to use a real microphone and speaker ("default")
+    -- audio_device = "default",
+    -- Needed only for testing: send a tone, record what is heard
+    -- mic_device = "tone",
+    -- speaker_device = "wav:/rec/alice.wav",   -- mount /rec in the container
+
+    -- Needed only when troubleshooting
+    -- log_level = { sip = "debug", rtp = "debug" },
+    -- Needed only to replay messages byte for byte; exposes digest responses
+    -- log_hex = true,
+}
+```
+
+The `-t <uri>` option is needed with `-a call` and `-a message`, and
+`-b <text>` with `-a message`.
+
 ## turn-server
 
 | Key | Type | Default | Meaning |
@@ -109,6 +164,29 @@ catches a wrong config path. The sample `turn.lua` uses user `user` and reads
 Relay ports are chosen by the operating system (not configurable), so the
 firewall must allow that range. Lifetimes are fixed: allocation 600 s (client
 may ask up to 3600 s), permission 300 s, channel 600 s.
+
+### Annotated example: what is needed when
+
+```lua
+return {
+    -- ALWAYS needed: the server does not start without these two
+    username = "turnuser",
+    password = assert(os.getenv("TURN_PASSWORD"), "TURN_PASSWORD is not set"),
+
+    -- Needed for any client on another machine: the server's public IP
+    relay_address = "203.0.113.10",
+    -- Needed to match what clients expect (usually your domain)
+    realm = "example.com",
+
+    -- Needed only to change the listening ports
+    -- port = 3478,
+    -- tls_port = 5349,   -- 0 if you do not want TLS
+
+    -- Needed when clients verify the certificate (self-signed otherwise)
+    -- tls_cert = "/certs/fullchain.pem",
+    -- tls_key = "/certs/privkey.pem",
+}
+```
 
 ## Fixed values (not configurable)
 
