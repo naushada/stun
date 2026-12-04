@@ -165,6 +165,9 @@ struct ControlSession {
                 else hangup();
                 break;
             case ctl::CommandType::Quit: quit(); break;
+            case ctl::CommandType::Account:
+                error("account setup is not supported yet");
+                break;
         }
     }
 

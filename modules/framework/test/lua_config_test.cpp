@@ -1,3 +1,12 @@
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <string>
 #include "lua_config.h"
 
 #include <cstdio>
@@ -83,9 +92,62 @@ void test_not_a_table() {
     CHECK(!cfg.error().empty());
 }
 
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void test_write_table() {
+    char dir[] = "/tmp/lua_write_XXXXXX";
+    CHECK(::mkdtemp(dir) != nullptr);
+    const std::string path = std::string(dir) + "/account.lua";
+
+    // every byte comes back unchanged, and nothing in a value is run as Lua
+    std::string all;
+    for (int b = 0; b < 256; ++b) all += static_cast<char>(b);
+    const std::map<std::string, std::string> values = {
+        {"username", "alice"},
+        {"password", "p\"w' \\ ]] .. os.exit(7) --\n\r1"},
+        {"binary", all},
+        {"digits", std::string("\x01" "23\x00" "4", 5)},
+        {"empty", ""},
+        {"end", "a Lua keyword as a key"},
+    };
+    CHECK(framework::lua_file::write_table(path, "account", values));
+    framework::LuaConfig cfg;
+    CHECK(cfg.load_file(path));
+    CHECK(cfg.string_table("account") == values);
+    CHECK(slurp(path).rfind("return {", 0) == 0);
+
+    // readable by its owner only, also when it replaces an open-to-all file
+    struct stat info {};
+    CHECK(::stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
+    ::chmod(path.c_str(), 0644);
+    CHECK(framework::lua_file::write_table(path, "account", {{"username", "bob"}}));
+    CHECK(::stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
+    CHECK(cfg.load_file(path));
+    CHECK(cfg.string_table("account").at("username") == "bob");
+
+    // a failed write leaves the old file alone and no temporary behind
+    CHECK(!framework::lua_file::write_table(std::string(dir) + "/no/such/f.lua", "account", values));
+    const std::string sub = std::string(dir) + "/taken";
+    CHECK(::mkdir(sub.c_str(), 0700) == 0);
+    CHECK(!framework::lua_file::write_table(sub, "account", values));
+    int entries = 0;
+    if (DIR* d = ::opendir(dir)) {
+        while (const dirent* e = ::readdir(d)) entries += e->d_name[0] != '.' ? 1 : 0;
+        ::closedir(d);
+    }
+    CHECK(entries == 2);  // account.lua and taken
+    ::unlink(path.c_str());
+    ::rmdir(sub.c_str());
+    ::rmdir(dir);
+}
+
 }  // namespace
 
 int main() {
+    test_write_table();
     test_parse();
     test_string_table();
     test_syntax_error();

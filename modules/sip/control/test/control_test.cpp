@@ -41,6 +41,28 @@ void test_invalid_commands() {
     CHECK(!parse_command(std::string_view("CALL sip:a\0b", 12)));
 }
 
+void test_account_command() {
+    auto c = parse_command("ACCOUNT alice s3cret");
+    CHECK(c && c->type == CommandType::Account && c->username == "alice" && c->password == "s3cret");
+    // the password is the rest of the line, spaces and all
+    c = parse_command("ACCOUNT a.b_c+d-1  two  words ");
+    CHECK(c && c->username == "a.b_c+d-1" && c->password == " two  words ");
+    c = parse_command("ACCOUNT u " + std::string(64, '~'));
+    CHECK(c && c->password.size() == 64);
+    CHECK(parse_command("ACCOUNT " + std::string(64, 'u') + " p"));
+
+    const std::string bad[] = {
+        "ACCOUNT", "ACCOUNT ", "ACCOUNT alice", "ACCOUNT alice ", "ACCOUNT  alice p",
+        "ACCOUNT al@ce p", "ACCOUNT al:ce p", "ACCOUNT al;ce p", "ACCOUNT al\"ce p",
+        "ACCOUNT " + std::string(65, 'u') + " p", "ACCOUNT u " + std::string(65, 'p'),
+        "ACCOUNT u p\r", "ACCOUNT u p\tq", "ACCOUNT u p\x7f", "ACCOUNT u \xc3\xa9",
+        "account u p"};
+    for (const std::string& line : bad) {
+        if (parse_command(line)) std::printf("accepted: [%s]\n", line.c_str());
+        CHECK(!parse_command(line));
+    }
+}
+
 void test_command_length() {
     const std::string ok = "CALL sip:" + std::string(kMaxLine - 9, 'a');
     CHECK(ok.size() == kMaxLine);
@@ -124,6 +146,7 @@ void test_splitter_long_lines() {
 int main() {
     test_valid_commands();
     test_invalid_commands();
+    test_account_command();
     test_command_length();
     test_events();
     test_event_text_is_one_line();

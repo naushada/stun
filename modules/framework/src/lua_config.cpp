@@ -8,7 +8,15 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <vector>
 
 namespace framework {
 
@@ -100,8 +108,11 @@ bool LuaConfig::parse(lua_State* L) {
                 while (lua_next(L, -2) != 0) {
                     if (lua_type(L, -2) == LUA_TSTRING &&
                         lua_type(L, -1) == LUA_TSTRING) {
-                        const char* v = lua_tostring(L, -1);
-                        t[lua_tostring(L, -2)] = v;
+                        std::size_t key_len = 0;  // either may hold a NUL
+                        std::size_t value_len = 0;
+                        const char* k = lua_tolstring(L, -2, &key_len);
+                        const char* v = lua_tolstring(L, -1, &value_len);
+                        t[std::string(k, key_len)] = std::string(v, value_len);
                     }
                     lua_pop(L, 1);
                 }
@@ -146,5 +157,62 @@ LuaConfig::StringTable LuaConfig::string_table(const std::string& key) const {
     auto it = tables_.find(key);
     return it == tables_.end() ? StringTable{} : it->second;
 }
+
+namespace lua_file {
+
+namespace {
+
+// A Lua string literal. Anything unusual becomes a three-digit escape, so a
+// digit that follows cannot join it and no byte can end the string.
+std::string quoted(const std::string& s) {
+    std::string out = "\"";
+    for (const char c : s) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b >= ' ' && b <= '~' && b != '"' && b != '\\') {
+            out += c;
+        } else {
+            char escape[8];
+            std::snprintf(escape, sizeof(escape), "\\%03u", static_cast<unsigned>(b));
+            out += escape;
+        }
+    }
+    return out + "\"";
+}
+
+bool write_all(int fd, const std::string& data) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool write_table(const std::string& path, const std::string& name,
+                 const std::map<std::string, std::string>& values) {
+    std::string text = "return {\n  [" + quoted(name) + "] = {\n";
+    for (const auto& [key, value] : values)
+        text += "    [" + quoted(key) + "] = " + quoted(value) + ",\n";
+    text += "  },\n}\n";
+
+    // mkstemp creates the file for the owner only, next to the target so that
+    // rename() replaces it in one step.
+    std::string pattern = path + ".XXXXXX";
+    std::vector<char> temp(pattern.begin(), pattern.end());
+    temp.push_back('\0');
+    const int fd = ::mkstemp(temp.data());
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, 0600) == 0 && write_all(fd, text) && ::fsync(fd) == 0;
+    ok = (::close(fd) == 0) && ok;
+    ok = ok && ::rename(temp.data(), path.c_str()) == 0;
+    if (!ok) ::unlink(temp.data());
+    return ok;
+}
+
+}  // namespace lua_file
 
 }  // namespace framework

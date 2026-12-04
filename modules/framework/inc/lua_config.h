@@ -43,4 +43,14 @@ private:
     std::map<std::string, StringTable> tables_;
 };
 
+namespace lua_file {
+
+// Write `return { <name> = { key = "value", ... } }` to `path`, readable by the
+// owner only. The file is replaced in one step: on failure the old one stays.
+// Values may hold any bytes. LuaConfig reads it back with string_table(name).
+bool write_table(const std::string& path, const std::string& name,
+                 const std::map<std::string, std::string>& values);
+
+}  // namespace lua_file
+
 }  // namespace framework

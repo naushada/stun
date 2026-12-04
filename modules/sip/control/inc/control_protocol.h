@@ -13,19 +13,25 @@ namespace sip::control {
 
 // Longest line accepted or produced, in bytes, NOT counting the '\n'.
 constexpr std::size_t kMaxLine = 512;
+// Longest username and password in ACCOUNT.
+constexpr std::size_t kMaxCredential = 64;
 
-enum class CommandType { Call, Hangup, Quit };
+enum class CommandType { Call, Hangup, Quit, Account };
 
 struct Command {
     CommandType type;
-    std::string uri;  // Call only; empty otherwise
+    std::string uri{};  // Call only; empty otherwise
+    std::string username{};  // Account only
+    std::string password{};  // Account only; never log it
 };
 
 // Parse one line, given without its '\n'. Accepted forms, exactly:
-//   "CALL <uri>"   "HANGUP"   "QUIT"
+//   "CALL <uri>"   "HANGUP"   "QUIT"   "ACCOUNT <username> <password>"
 // Keywords are case-sensitive and words are separated by exactly one space.
 // <uri> starts with "sip:", has at least one byte after it, and holds no space
-// and no control byte (0x00-0x1F, 0x7F). Lines longer than kMaxLine are
+// and no control byte (0x00-0x1F, 0x7F). <username> is 1 to kMaxCredential of
+// A-Z a-z 0-9 . _ + -. <password> is the rest of the line: 1 to kMaxCredential
+// printable ASCII characters, spaces included. Lines longer than kMaxLine are
 // rejected. Anything else returns std::nullopt.
 std::optional<Command> parse_command(std::string_view line);
 

@@ -71,12 +71,16 @@ UTF-8, one message per line, words separated by one space.
   platform line separator.
 - A line is at most 512 bytes, not counting the `\n`.
 - `<sip-uri>` starts with `sip:`. `sips:` is not accepted.
+- `<username>`: 1 to 64 of letters, digits, `.`, `_`, `+`, `-`.
+- `<password>`: the rest of the line, 1 to 64 printable ASCII characters,
+  spaces included. It is never logged.
 - Incoming calls are left out for now (section 7).
 
 | Java to C++ | Meaning |
 |---|---|
 | `CALL <sip-uri>` | Call the peer |
 | `HANGUP` | End or cancel the current call |
+| `ACCOUNT <username> <password>` | Use this SIP login. Parsed, but not acted on yet |
 | `QUIT` | Hang up, unregister and exit |
 
 | C++ to Java | Meaning |

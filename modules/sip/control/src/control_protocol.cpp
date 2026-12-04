@@ -11,11 +11,34 @@ bool is_control(char c) {
     return b < 0x20 || b == 0x7F;
 }
 
+std::optional<Command> parse_account(std::string_view rest) {
+    const std::size_t space = rest.find(' ');
+    if (space == std::string_view::npos) return std::nullopt;
+    const std::string_view user = rest.substr(0, space);
+    const std::string_view password = rest.substr(space + 1);
+    if (user.empty() || user.size() > kMaxCredential || password.empty() ||
+        password.size() > kMaxCredential) {
+        return std::nullopt;
+    }
+    for (char c : user) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-';
+        if (!ok) return std::nullopt;
+    }
+    for (char c : password) {
+        if (c < ' ' || c > '~') return std::nullopt;
+    }
+    return Command{CommandType::Account, {}, std::string(user), std::string(password)};
+}
+
 }  // namespace
 
 std::optional<Command> parse_command(std::string_view line) {
     if (line == "HANGUP") {
         return Command{CommandType::Hangup, {}};
+    }
+    if (line.substr(0, 8) == "ACCOUNT ") {
+        return parse_account(line.substr(8));
     }
     if (line == "QUIT") {
         return Command{CommandType::Quit, {}};
