@@ -13,3 +13,9 @@
 /lib/
 /libzerotouch_core.a
 /zerotouch-tests
+
+# Local logs, captures and recordings (may hold credentials)
+/run-log/
+*.pcap
+*.pcapng
+*.env
