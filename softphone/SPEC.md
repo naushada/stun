@@ -172,6 +172,30 @@ A small on-screen keyboard for occasional settings, driven by the wheel: roll
 along a strip of characters, press to choose one. The strip has its own
 Enter/Return key, which saves what was typed.
 
+## 7b. Setup at power-on (Decided, not built)
+
+At every power-on the softphone asks for the Wi-Fi details, then the SIP login.
+Whatever is not entered keeps the value supplied earlier.
+
+*Decided:*
+
+- Each screen counts down 15 s, then uses the earlier values. Any input within
+  that time (a roll, a press or a key) stops the countdown for good on that
+  screen, which then waits for the user to finish.
+
+*Proposed:*
+
+- With nothing saved yet, there is no countdown: it waits.
+- New values replace the saved ones only after they have worked (Wi-Fi
+  connected, SIP registered), so a typing mistake cannot lock the device out.
+- Passwords are masked, never logged, and saved readable by the softphone only.
+
+*Decided, what each screen asks for:*
+
+- **Wi-Fi:** pick a network from a scanned list, type only its password.
+- **SIP login:** username and password only; the server address is preset.
+- **Peer list login:** a separate one, preset; not asked on the device.
+
 ## 8. Later phase: video
 
 *Decided:* no video for now; it comes after voice works on real hardware.
