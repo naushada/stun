@@ -36,6 +36,22 @@ bctoolbox), and the vendored `miniaudio` header.
   `log_level = { sip = "debug", rtp = "debug" }` from its config.
 - Code logs through `STUN_LOG_*`, `TURN_LOG_*` or `SIP_LOG_*`.
 
+### Call flow: logging
+
+```text
+SIP_LOG_NOTICE("sip", fmt, ...)            (macro: STUN_/TURN_/SIP_LOG_*)
+  └─ logging::log(level, module, fmt, ...)
+       ├─ enabled()            below the module's threshold? return
+       ├─ format_v()           printf-style formatting
+       └─ write()              takes the mutex
+            ├─ emit_syslog()   if Backend::Syslog  → syslog(3)
+            └─ emit_stderr()   if Backend::Stderr
+                 └─ to_json() → now_utc(), json_escape() → one line on stderr
+
+Startup:  main() → init_from_env() → init(), set_default_level()
+          sip-client: set_level(module, parse_level(...)) per log_level entry
+```
+
 ## framework
 
 Wraps the operating system and third-party C APIs. It knows nothing about STUN
@@ -50,6 +66,33 @@ or SIP.
 | crypto | MD5, HMAC-SHA1, random, hex | OpenSSL |
 | `LuaConfig` | Reads config files | The file returns a table; a missing file gives an empty config |
 | byte order | Big-endian read/write | Used by the STUN and TURN codecs |
+
+### Call flow: framework
+
+```text
+EventLoop
+  add_read(fd, cb) ──┐
+  add_timer(ms, cb) ─┤  register libevent events
+                     ▼
+  run() / run_for(t) → event_base_dispatch()
+                         ├─ fd readable → read_trampoline()  → cb(fd)
+                         └─ timer due   → timer_trampoline() → cb()
+  stop() → event_base_loopbreak()      remove_read() / remove_timer()
+
+TCP / TLS
+  TcpListener(base, port) → accept_trampoline() → accept callback(fd, addr)
+      └─ TcpConnection(base, fd)  or  TcpConnection(base, TlsContext::ctx(), fd)
+            ├─ set_callbacks(read, event)
+            ├─ data   → read_trampoline()  → read callback(conn, bytes)
+            ├─ EOF/err → event_trampoline() → event callback(conn, events)
+            └─ write() → bufferevent_write()
+  TlsContext(cert, key) → load_certificate()  or  generate_self_signed()
+
+Config
+  LuaConfig::load_file(path) / load_source(name, text)
+      └─ parse()  walks the returned table
+  string() / integer() / boolean() / string_table()  read the result
+```
 
 ## STUN
 
@@ -77,6 +120,34 @@ STUN lets a host behind NAT learn the public `IP:port` a server sees.
 different port for each destination, so a peer can find that port wrong. See
 symmetric RTP below.
 
+### Call flow: STUN
+
+```text
+stun-client (own socket)
+main() → parse_server()
+  └─ query_reflexive_address(host, port)
+       ├─ resolve_udp() → connect_socket()      opens a socket (no connect(2))
+       └─ query_from_socket()
+            ├─ make_binding_request() → random_transaction_id()
+            ├─ Message::encode() → UdpSocket::send_to()
+            ├─ await_response()      EventLoop add_read() + run_for(timeout)
+            └─ parse_binding_response()
+                 ├─ Message::decode(), check transaction id and type
+                 └─ mapped_address() → decode_mapped_address()
+
+SIP media path (existing RTP socket)
+query_reflexive_address_from(rtp_fd, host, port)
+  └─ resolve_udp() → UdpSocket::borrow(rtp_fd) → query_from_socket()
+
+stun-server
+main() → UdpSocket::bind() → EventLoop::add_read() → run()
+  on each datagram:
+     receive_from() → Message::decode()           ignore non-Binding
+       → endpoint_from_sockaddr(sender)
+       → make_binding_response() → encode_xor_mapped_address()
+       → Message::encode() → send_to(sender)
+```
+
 ## TURN
 
 TURN relays traffic through a public server when two hosts cannot reach each
@@ -99,6 +170,42 @@ other directly. Messages are STUN messages with extra methods.
 - A 1-second timer removes expired allocations.
 - Config: `turn.lua`. Change the default `user` / `secret` before exposing it.
 - IPv4 only. The SIP client does not use TURN yet.
+
+### Call flow: TURN
+
+```text
+turn-server: main() → LuaConfig → TurnServer(config) → run() → run_for(0)
+  run_for(): bind UDP, TcpListener (3478), TLS listener (5349),
+             add_read(client socket), add_timer(1 s → expire_allocations())
+
+Input
+  UDP  → handle_client_readable() ─┐
+  TCP  → accept_client() → on_tcp_read() → StreamParser::feed() ─┐
+                                   ▼                             │
+                           handle_datagram()                     │
+                             ├─ ChannelData → handle_channel_data()
+                             └─ STUN → Message::decode()         │
+                                        └─ handle_stun() ◄───────┘
+
+handle_stun()
+  Send indication → handle_send_indication() → permitted()? → send to peer
+  Request → authenticate()
+               ├─ no credentials → make_unauthorized_response()  401 + nonce
+               ├─ bad nonce      → make_stale_nonce_response()   438
+               ├─ bad integrity  → error 441
+               └─ ok, by method:
+                    handle_allocate()          create_relay_socket() or TcpListener
+                    handle_refresh()           new lifetime; 0 → remove_allocation()
+                    handle_create_permission() Allocation::add_permission()
+                    handle_channel_bind()      Allocation::bind_channel()
+          replies → send_response() → add_message_integrity()
+
+Peer → client
+  UDP relay:  handle_peer_data() → permitted()?
+                ├─ active_channel_for_peer() → send_channel_data()
+                └─ else make_data_indication() → send_response()
+  TCP relay:  on_relay_accept() → on_peer_tcp_read() → make_data_indication()
+```
 
 ## SIP
 
@@ -134,10 +241,58 @@ Main config keys: `from`, `registrar`, `username`, `password`, `local_url`,
 `stun_enabled`, `stun_server`, `rtp_port_min`, `rtp_port_max`,
 `call_duration_ms`, `audio_device`, `log_level`.
 
+### Call flow: SIP client
+
+```text
+main() → LuaConfig → SipClient(config) → run() | serve() | call() | answer() | message()
+  SipClient(): local_url, else interface_ipv4() / local_address_for()
+               → make_local_url() → nua_create(callback)
+
+register:  run() → send_register() → nua_register() → run_until(nua_r_register)
+
+serve:     serve() → send_register() → su_timer (80% of lifetime → re_register_cb())
+                  → su_root_run()    never returns in normal operation
+
+call (caller):
+  call(to)
+   ├─ MediaWorker::set_audio(), set_port_range(), set_media(0, "", 0)
+   ├─ advertise_endpoint() → query_reflexive_address_from(rtp socket)
+   ├─ sdp::build_offer()
+   ├─ invite() → nua_invite() → run_until(nua_r_invite)
+   ├─ sdp::parse_answer() → set_remote() → start()
+   ├─ wait_for(incoming_bye, call_duration)      hold the call
+   ├─ stop()
+   └─ bye() → nua_bye() → run_until(nua_r_bye)   skipped if peer hung up
+
+Events (all arrive in callback())
+  401 / 407        → answer_challenge() → nua_authenticate()
+  nua_i_invite     → serve: answer_incoming_call()
+                       sdp::parse_answer() → MediaWorker::set_media()
+                       → advertise_endpoint() → sdp::build_offer()
+                       → nua_respond(200) → start()
+                     answer(): breaks the loop; answer() does the same steps
+  nua_i_bye        → nua_respond(200) → serve: worker->stop(), reset
+  nua_i_message    → nua_respond(200)
+  expected reply   → status stored, su_root_break()
+  nua_i_error      → logged as "stack error"
+  every event      → log_sip_message()
+```
+
 ### sdp (`sdp.h`)
 
 Builds and parses a minimal description of one PCMU audio stream: the `c=`
 address and `m=audio` port. No `a=rtcp`, no other codecs.
+
+### Call flow: SDP
+
+```text
+build_offer(addr, port)   → "v=0 … c=IN IP4 addr … m=audio port RTP/AVP 0 …"
+        used for both the INVITE offer and the 200 OK answer
+
+parse_answer(sdp, addr&, port&)
+        reads the c= line and the m=audio line; false if either is missing
+        used on the received offer (callee) and answer (caller)
+```
 
 ### media (`sip_media.h`, `media_worker.h`)
 
@@ -156,12 +311,58 @@ address and `m=audio` port. No `a=rtcp`, no other codecs.
 - On stop it logs `media stopped:` with port, remote, `sent`, `received` and
   duration. The remote shown is the SDP one, not the switched one.
 
+### Call flow: media
+
+```text
+Signalling thread                         Media thread
+-----------------                         ------------
+MediaWorker()                             Impl::run()
+  socketpair() + std::thread ───────────►   EventLoop add_read(cmd socket)
+set_port_range(), set_audio()
+set_media(port, remote)
+  └─ MediaSession(port, range)
+       bind_pair() → bind_session() → new_session()
+  └─ set_remote() → rtp_session_set_remote_addr()
+start()  ── kStart ───────────────────►  handle_command() → start_loop()
+                                           AudioCapture, AudioPlayback
+                                           add_read(rtp socket → on_rtp())
+                                           add_timer(20 ms → on_tick())
+
+                          on_tick():  AudioCapture::try_read()
+                                      → linear_to_ulaw() → MediaSession::send()
+                                      → rtp_session_send_with_ts()
+                          on_rtp():   MediaSession::try_receive()
+                                      → rtp_session_recv_with_ts()
+                                        (symmetric RTP switches destination here)
+                                      → ulaw_to_linear() → AudioPlayback::try_write()
+
+stop()   ── kStop ────────────────────►  stop_loop() → log "media stopped:"
+~MediaWorker() ── kShutdown ──────────►  loop.stop(); thread joined
+```
+
 ### audio (`g711.h`, `wav.h`, `audio_device.h`)
 
 - G.711 μ-law: 16-bit samples to 8-bit and back.
 - WAV read/write, 16-bit mono 8 kHz. Not used by the call path yet.
 - Capture and playback through miniaudio. `audio_device = "null"` gives silence
   and discards output, for containers.
+
+### Call flow: audio
+
+```text
+G.711   linear_to_ulaw(in, out, n)      16-bit PCM → 8-bit μ-law (send path)
+        ulaw_to_linear(in, out, n)      8-bit μ-law → 16-bit PCM (receive path)
+
+Capture   AudioCapture(device) → ma_device_start()
+          miniaudio thread: capture_callback() → ring buffer
+          media thread:     try_read()         ← ring buffer
+
+Playback  AudioPlayback(device) → ma_device_start()
+          media thread:     try_write()        → ring buffer
+          miniaudio thread: playback_callback() ← ring buffer (silence if empty)
+
+WAV       read_wav() / write_wav()      only used by tests today
+```
 
 ## How one call flows
 
