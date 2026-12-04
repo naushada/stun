@@ -11,7 +11,8 @@ public final class WheelModel {
     public void setPeers(List<Peer> next) {
         String chosen = selected().map(Peer::uri).orElse(null);
         peers = List.copyOf(next);
-        index = 0;
+        // if the chosen one has gone, stay at the same place in the list
+        index = Math.max(0, Math.min(index, peers.size() - 1));
         for (int i = 0; i < peers.size(); i++) {
             if (peers.get(i).uri().equals(chosen)) {
                 index = i;

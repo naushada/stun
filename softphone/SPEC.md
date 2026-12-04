@@ -12,7 +12,8 @@ A lightweight softphone with a Java user interface:
 
 - two buttons: **Call** and **Disconnect**;
 - a **wheel** to select the peer, like the BlackBerry thumb wheel: roll to move
-  through the list, press to call the selected peer (pressing never hangs up);
+  through the list, press to call the selected peer, press again to hang up
+  (a press within 1 s of starting or ending a call is ignored);
 - the peer list is filled by the softphone from an **HTTP query**;
 - Call rings the peer selected on the wheel.
 
@@ -145,14 +146,31 @@ Still missing:
    sip:bob@example.com:5080 Bob
    ```
 
-   The list's URL is given to the UI at startup. Still open: authentication,
-   refresh interval, and what to show when the query fails.
+   The UI takes these at startup (the launcher passes the environment on):
+
+   | Setting | Meaning |
+   |---|---|
+   | first argument, or `SOFTPHONE_PEERS_URL` | Where the list is |
+   | `SOFTPHONE_PEERS_USER`, `SOFTPHONE_PEERS_PASSWORD` | Basic login; needs `https` unless the server is on this machine |
+   | `SOFTPHONE_PEERS_REFRESH` | Seconds between refreshes (default 30, at least 5) |
+   | `SOFTPHONE_SELF` | Own SIP address, left out of the list |
+
+   A failed query is retried after 5 s, doubling to 5 minutes, and the old list
+   stays; a refused login waits 5 minutes at once. A list that arrives during a
+   call is shown after it. If the chosen peer disappears, the next press of Call
+   only warns.
 4. **Configuration:** how the account and password reach the client (today:
    environment variables, see [configuration](../docs/configuration.md)); the
    launcher would pass them on.
 5. *Decided:* Java 25 and JavaFX.
 6. Whether the softphone runs in a container (sound card and display must then
    be passed in) or directly on the device.
+
+## 7a. No keyboard on the device (Decided, not built)
+
+A small on-screen keyboard for occasional settings, driven by the wheel: roll
+along a strip of characters, press to choose one. The strip has its own
+Enter/Return key, which saves what was typed.
 
 ## 8. Later phase: video
 

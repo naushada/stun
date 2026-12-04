@@ -34,8 +34,21 @@ public final class ViewTest {
         return new Event(type, 0, "");
     }
 
+    private static long now = 0;  // the views' clock, in nanoseconds
+
+    private static void later(double seconds) {
+        now += (long) (seconds * 1e9);
+    }
+
+    private static void send(SoftphoneView v, javafx.event.EventType<KeyEvent> type, KeyCode code) {
+        v.wheel.fireEvent(new KeyEvent(type, "", "", code, false, false, false, false));
+    }
+
+    // a key pressed and let go, well after the one before
     private static void key(SoftphoneView v, KeyCode code) {
-        v.wheel.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, false, false, false));
+        later(2);
+        send(v, KeyEvent.KEY_PRESSED, code);
+        send(v, KeyEvent.KEY_RELEASED, code);
     }
 
     // one detent of a thumb wheel; positive is away from the user (up the list)
@@ -46,6 +59,11 @@ public final class ViewTest {
     }
 
     private static void press(SoftphoneView v, MouseButton button) {
+        later(2);
+        click(v, button);
+    }
+
+    private static void click(SoftphoneView v, MouseButton button) {
         v.wheel.fireEvent(new MouseEvent(MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0, button, 1, false,
                 false, false, false, false, button == MouseButton.MIDDLE, false, false, false, true, null));
     }
@@ -54,6 +72,7 @@ public final class ViewTest {
     private static void thumbWheel() {
         List<String> sent = new ArrayList<>();
         SoftphoneView v = new SoftphoneView(sent::add);
+        v.clock = () -> now;
         List<Peer> peers = new ArrayList<>();
         for (int i = 0; i < 40; i++) {
             peers.add(new Peer("sip:u" + i + "@h", "U" + i));
@@ -79,13 +98,67 @@ public final class ViewTest {
         check(sent.isEmpty(), "left click does not call");
         press(v, MouseButton.MIDDLE);
         check(sent.equals(List.of("CALL sip:u30@h")), "wheel press calls " + sent);
-        press(v, MouseButton.MIDDLE);
-        key(v, KeyCode.ENTER);
+        check(v.hint.getText().equals("Press the wheel to hang up"), "hint " + v.hint.getText());
         roll(v, -40);
-        check(sent.size() == 1 && chosen(v).equals("U30"), "pressing again does nothing, never hangs up");
+        check(chosen(v).equals("U30"), "rolling does nothing during a call");
+        later(0.4);
+        click(v, MouseButton.MIDDLE);  // a double press or switch bounce
+        check(sent.size() == 1, "second press too soon is ignored");
+        press(v, MouseButton.MIDDLE);
+        check(sent.equals(List.of("CALL sip:u30@h", "HANGUP")), "press hangs up " + sent);
+        press(v, MouseButton.MIDDLE);
+        check(sent.size() == 2, "nothing to do while ending");
         v.apply(new Event(Event.Type.ENDED, 0, "hung up"));
+        later(0.4);
+        click(v, MouseButton.MIDDLE);
+        check(sent.size() == 2, "a press just as the call ends does not redial");
         key(v, KeyCode.ENTER);
-        check(sent.size() == 2, "enter calls");
+        check(sent.size() == 3, "enter calls");
+
+        // held down, a key repeats: that must not hang up
+        later(2);
+        send(v, KeyEvent.KEY_PRESSED, KeyCode.ENTER);
+        check(sent.get(sent.size() - 1).equals("HANGUP"), "enter hangs up " + sent);
+        v.apply(new Event(Event.Type.ENDED, 0, "hung up"));
+        later(2);
+        send(v, KeyEvent.KEY_PRESSED, KeyCode.ENTER);  // still held: a repeat
+        check(sent.size() == 4, "a held key does not call again " + sent);
+        send(v, KeyEvent.KEY_RELEASED, KeyCode.ENTER);
+        check(v.hint.getText().equals("Press the wheel to call"), "hint " + v.hint.getText());
+    }
+
+    // The list is refreshed while the softphone is in use.
+    private static void refreshing() {
+        List<String> sent = new ArrayList<>();
+        SoftphoneView v = new SoftphoneView(sent::add);
+        v.clock = () -> now;
+        v.apply(event(Event.Type.REGISTERED));
+        Peer a = new Peer("sip:a@h", "A"), b = new Peer("sip:b@h", "B"), c = new Peer("sip:c@h", "C");
+        v.setPeers(List.of(a, b, c));
+        key(v, KeyCode.DOWN);
+
+        v.call.fire();  // calling B
+        v.setPeers(List.of(a, c));  // B drops off the list during the call
+        check(chosen(v).equals("B"), "the one being called stays shown: " + chosen(v));
+        v.apply(new Event(Event.Type.ENDED, 0, "hung up"));
+        check(chosen(v).equals("C"), "then the new list, at the same place: " + chosen(v));
+
+        // gone while choosing: do not let a press call whoever slid into place at once
+        v.setPeers(List.of(a, b, c));
+        check(chosen(v).equals("C"), "kept: " + chosen(v));
+        v.setPeers(List.of(a, b));
+        check(chosen(v).equals("B"), "nearest place: " + chosen(v));
+        int before = sent.size();
+        press(v, MouseButton.MIDDLE);
+        check(sent.size() == before, "a press right after the choice changed does not call");
+        press(v, MouseButton.MIDDLE);
+        check(sent.size() == before + 1, "the next press does");
+        v.apply(new Event(Event.Type.ENDED, 0, "hung up"));
+
+        v.setPeers(List.of(a));
+        key(v, KeyCode.UP);  // moving the wheel also counts as having seen it
+        key(v, KeyCode.ENTER);
+        check(sent.size() == before + 2, "call after moving");
     }
 
     private static String chosen(SoftphoneView v) {
@@ -182,6 +255,7 @@ public final class ViewTest {
             try {
                 run();
                 thumbWheel();
+                refreshing();
             } catch (Throwable t) {
                 t.printStackTrace();
                 failures++;

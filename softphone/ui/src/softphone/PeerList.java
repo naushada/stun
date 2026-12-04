@@ -30,6 +30,40 @@ public final class PeerList {
     private PeerList() {
     }
 
+    /** HTTP basic authentication. */
+    public record Login(String user, String password) {
+        @Override
+        public String toString() {
+            return "Login[user=" + user + "]";  // never the password
+        }
+    }
+
+    /** The server did not accept the login. */
+    public static final class RefusedException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        public RefusedException(String message) {
+            super(message);
+        }
+    }
+
+    /** The list without {@code self}, compared by user and host (ports do not matter). */
+    public static List<Peer> without(List<Peer> peers, String self) {
+        if (self == null || self.isBlank()) {
+            return peers;
+        }
+        String me = userAtHost(self);
+        return peers.stream().filter(p -> !userAtHost(p.uri()).equals(me)).toList();
+    }
+
+    private static String userAtHost(String uri) {
+        String rest = uri.startsWith("sip:") ? uri.substring(4) : uri;
+        rest = rest.split("[;?]", 2)[0];
+        int at = rest.lastIndexOf('@');
+        String host = rest.substring(at + 1).replaceFirst(":[0-9]*$", "");
+        return rest.substring(0, at + 1) + host.toLowerCase(java.util.Locale.ROOT);
+    }
+
     public static List<Peer> parse(String text) {
         var peers = new LinkedHashMap<String, Peer>();
         if (text.startsWith("﻿")) {
@@ -49,19 +83,38 @@ public final class PeerList {
 
     /** Blocking: do not call on the UI thread. {@code timeout} covers the whole query. */
     public static List<Peer> fetch(URI url, Duration timeout) throws IOException, InterruptedException {
+        return fetch(url, timeout, null);
+    }
+
+    /** As above, with a login; null = none. A login needs https, except to this machine. */
+    public static List<Peer> fetch(URI url, Duration timeout, Login login)
+            throws IOException, InterruptedException {
         String scheme = url.getScheme();
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             throw new IOException("peer list URL must be http or https");
         }
+        var request = HttpRequest.newBuilder(url);
+        if (login != null) {
+            boolean local = List.of("localhost", "127.0.0.1", "[::1]").contains(String.valueOf(url.getHost()));
+            if (!"https".equals(scheme) && !local) {
+                throw new IOException("a peer list login needs https");
+            }
+            byte[] pair = (login.user() + ":" + login.password()).getBytes(StandardCharsets.UTF_8);
+            request.header("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(pair));
+        }
         try (HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build()) {
             Future<List<Peer>> result = client
-                    .sendAsync(HttpRequest.newBuilder(url).build(), HttpResponse.BodyHandlers.ofInputStream())
+                    .sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream())
                     .thenApplyAsync(PeerList::read);
             try {
                 return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 throw new IOException("peer list query timed out", e);
             } catch (ExecutionException e) {
+                if (e.getCause() instanceof java.io.UncheckedIOException u
+                        && u.getCause() instanceof RefusedException refused) {
+                    throw refused;
+                }
                 throw new IOException("peer list query failed: " + e.getCause().getMessage(), e);
             } finally {
                 result.cancel(true);
@@ -72,6 +125,10 @@ public final class PeerList {
 
     private static List<Peer> read(HttpResponse<java.io.InputStream> response) {
         try (var body = response.body()) {
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                throw new java.io.UncheckedIOException(
+                        new RefusedException("HTTP " + response.statusCode()));
+            }
             if (response.statusCode() != 200) {
                 throw new java.io.UncheckedIOException(new IOException("HTTP " + response.statusCode()));
             }

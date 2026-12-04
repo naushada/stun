@@ -1,7 +1,9 @@
 package softphone;
 
+import javafx.css.PseudoClass;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
+import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
@@ -14,6 +16,7 @@ import java.util.Optional;
  * The wheel, used like a BlackBerry thumb wheel: roll to move, press to choose.
  * Rolling is the scroll wheel or the arrow keys; pressing is the middle button
  * or Enter. Dragging and clicking a row also move it.
+ * What a press does is up to the view: call, or hang up during a call.
  */
 public final class PeerWheel extends VBox {
     private static final int SIDE = 2;  // rows shown above and below the selection
@@ -21,8 +24,11 @@ public final class PeerWheel extends VBox {
 
     private final WheelModel model = new WheelModel();
     private final Label[] rows = new Label[2 * SIDE + 1];
+    private boolean choiceReplaced = false;
     private double scrolled = 0;
     private double dragFrom = 0;
+    private boolean locked = false;
+    private boolean enterHeld = false;
     private boolean dragged = false;
     private Runnable onPress = () -> { };
 
@@ -86,14 +92,30 @@ public final class PeerWheel extends VBox {
             switch (e.getCode()) {
                 case UP -> turn(-1);
                 case DOWN -> turn(1);
-                case ENTER -> press();
+                case ENTER -> {
+                    if (!enterHeld) {  // a held key repeats
+                        enterHeld = true;
+                        press();
+                    }
+                }
                 default -> {
                     return;
                 }
             }
             e.consume();
         });
+        addEventHandler(KeyEvent.KEY_RELEASED, e -> {
+            if (e.getCode() == KeyCode.ENTER) {
+                enterHeld = false;
+            }
+        });
         show();
+    }
+
+    /** While locked the wheel cannot be turned, but can still be pressed. */
+    public void setLocked(boolean lock) {
+        locked = lock;
+        pseudoClassStateChanged(PseudoClass.getPseudoClass("locked"), lock);
     }
 
     /** What pressing the wheel does. */
@@ -102,14 +124,26 @@ public final class PeerWheel extends VBox {
     }
 
     private void press() {
-        if (!isDisabled()) {
-            onPress.run();
-        }
+        onPress.run();
     }
 
     public void setPeers(List<Peer> peers) {
+        Optional<String> before = model.selected().map(Peer::uri);
         model.setPeers(peers);
+        if (before.isPresent() && !before.equals(model.selected().map(Peer::uri))) {
+            choiceReplaced = true;
+        }
         show();
+    }
+
+    /**
+     * True, once, if a new list put someone else under the wheel and the wheel
+     * has not been moved since: the user may not have seen it yet.
+     */
+    public boolean takeChoiceReplaced() {
+        boolean replaced = choiceReplaced;
+        choiceReplaced = false;
+        return replaced;
     }
 
     public Optional<Peer> selected() {
@@ -117,8 +151,9 @@ public final class PeerWheel extends VBox {
     }
 
     private void turn(int steps) {
-        if (!isDisabled()) {
+        if (!locked) {
             model.move(steps);
+            choiceReplaced = false;
             show();
         }
     }

@@ -10,3 +10,5 @@
 .button { -fx-text-fill: white; -fx-background-radius: 8; -fx-font-weight: bold; }
 .call { -fx-background-color: #1f8f4e; }
 .disconnect { -fx-background-color: #b83a3a; }
+.hint { -fx-text-fill: #8b96a3; -fx-font-size: 13px; }
+.wheel:locked { -fx-opacity: 0.5; }

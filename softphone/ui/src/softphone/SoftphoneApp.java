@@ -8,7 +8,6 @@ import javafx.stage.Stage;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -16,12 +15,14 @@ import java.util.List;
 /**
  * The softphone window. Run under softphone-launcher: events arrive on stdin,
  * commands leave on stdout. The peer list URL is the first argument, or
- * SOFTPHONE_PEERS_URL.
+ * SOFTPHONE_PEERS_URL. Optional: SOFTPHONE_PEERS_USER and
+ * SOFTPHONE_PEERS_PASSWORD (login), SOFTPHONE_PEERS_REFRESH (seconds) and
+ * SOFTPHONE_SELF (own SIP address, left out of the list).
  */
 public final class SoftphoneApp extends Application {
     private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration FIRST_RETRY = Duration.ofSeconds(5);
-    private static final Duration LONGEST_RETRY = Duration.ofSeconds(60);
+    private static final Duration LONGEST_RETRY = Duration.ofMinutes(5);
 
     private static URI peersUrl;
     private ClientLink link;
@@ -76,26 +77,31 @@ public final class SoftphoneApp extends Application {
         link.send("QUIT");  // the client hangs up and unregisters
     }
 
-    // Until it works once; there is no periodic refresh yet.
     private static void loadPeers(SoftphoneView view) {
-        Duration wait = FIRST_RETRY;
-        while (true) {
-            try {
-                List<Peer> peers = PeerList.fetch(peersUrl, FETCH_TIMEOUT);
-                Platform.runLater(() -> view.setPeers(peers));
-                return;
-            } catch (IOException | IllegalArgumentException e) {
-                System.err.println("softphone: " + e.getMessage());
-                Platform.runLater(() -> view.notice("Cannot load the peer list, retrying"));
-            } catch (InterruptedException e) {
-                return;
-            }
-            try {
-                Thread.sleep(wait);
-            } catch (InterruptedException e) {
-                return;
-            }
-            wait = wait.multipliedBy(2).compareTo(LONGEST_RETRY) < 0 ? wait.multipliedBy(2) : LONGEST_RETRY;
-        }
+        String user = System.getenv("SOFTPHONE_PEERS_USER");
+        String password = System.getenv("SOFTPHONE_PEERS_PASSWORD");
+        PeerList.Login login = user == null || password == null ? null : new PeerList.Login(user, password);
+        String self = System.getenv("SOFTPHONE_SELF");
+        new PeerRefresher(
+                () -> PeerList.without(PeerList.fetch(peersUrl, FETCH_TIMEOUT, login), self),
+                new PeerRefresher.Listener() {
+                    @Override
+                    public void onPeers(List<Peer> peers) {
+                        Platform.runLater(() -> view.setPeers(peers));
+                    }
+
+                    @Override
+                    public void onProblem(String message) {
+                        Platform.runLater(() -> view.notice(message));
+                    }
+                },
+                refreshInterval(), FIRST_RETRY, LONGEST_RETRY).run();
+    }
+
+    // SOFTPHONE_PEERS_REFRESH in seconds: default 30, at least 5.
+    private static Duration refreshInterval() {
+        String value = System.getenv("SOFTPHONE_PEERS_REFRESH");
+        long seconds = value != null && value.matches("[0-9]{1,6}") ? Long.parseLong(value) : 30;
+        return Duration.ofSeconds(Math.max(5, seconds));
     }
 }

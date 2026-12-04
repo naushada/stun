@@ -102,6 +102,56 @@ public final class PeerListTest {
         check(fails(URI.create(base + "/peers")), "server gone");
     }
 
+    private static void login() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        String[] sent = {null};
+        server.createContext("/peers", exchange -> {
+            sent[0] = exchange.getRequestHeaders().getFirst("Authorization");
+            boolean ok = "Basic dXNlcjpww6RzczpyZA==".equals(sent[0]);  // user, p\u00e4ss:rd
+            byte[] body = "sip:alice@h:5080 Alice\n".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(ok ? 200 : 401, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        URI url = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/peers");
+        Duration t = Duration.ofSeconds(5);
+        try {
+            var good = new PeerList.Login("user", "p\u00e4ss:rd");
+            check(PeerList.fetch(url, t, good).equals(List.of(ALICE)), "login accepted");
+            for (PeerList.Login bad : new PeerList.Login[] {null, new PeerList.Login("user", "no")}) {
+                try {
+                    PeerList.fetch(url, t, bad);
+                    check(false, "bad login must fail");
+                } catch (PeerList.RefusedException e) {
+                    check(!e.getMessage().contains("no"), "no password in the message");
+                }
+            }
+            check(!good.toString().contains("rd"), "no password in toString: " + good);
+        } finally {
+            server.stop(0);
+        }
+        // a password is never sent unencrypted to another machine
+        try {
+            PeerList.fetch(URI.create("http://192.0.2.1/peers"), Duration.ofMillis(500),
+                    new PeerList.Login("user", "secret"));
+            check(false, "plain http with a login");
+        } catch (IOException e) {
+            check(e.getMessage().contains("https"), "says why: " + e.getMessage());
+        }
+    }
+
+    private static void hiding() {
+        List<Peer> all = List.of(ALICE, BOB, new Peer("sip:alice@other", "Other Alice"));
+        for (String me : new String[] {"sip:alice@h", "sip:alice@h:5090", "sip:alice@H;transport=udp"}) {
+            check(PeerList.without(all, me).equals(all.subList(1, 3)), "hide " + me);
+        }
+        check(PeerList.without(all, "sip:Alice@h").equals(all), "user names are case-sensitive");
+        check(PeerList.without(all, null).equals(all), "nothing to hide");
+        check(PeerList.without(all, "").equals(all), "nothing to hide");
+    }
+
     private static void serve(HttpServer server, String path, int status, byte[] body) {
         server.createContext(path, exchange -> {
             exchange.sendResponseHeaders(status, body.length);
@@ -116,6 +166,8 @@ public final class PeerListTest {
     public static void main(String[] args) throws Exception {
         parsing();
         fetching();
+        login();
+        hiding();
         if (failures > 0) System.exit(1);
         System.out.println("PeerList: all tests passed");
         System.exit(0);  // do not wait for the slow handlers

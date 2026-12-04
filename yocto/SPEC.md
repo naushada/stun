@@ -57,6 +57,11 @@ Yocto release.
 - Proposed: an environment file on the device, readable only by the service
   user, loaded by the systemd unit (`EnvironmentFile=`). Variables as in the
   [configuration reference](../docs/configuration.md).
+- **No keyboard on the device:** nobody logs in. The same file also holds the
+  peer list login (`SOFTPHONE_PEERS_USER`, `SOFTPHONE_PEERS_PASSWORD`) and
+  `SOFTPHONE_PEERS_URL` and `SOFTPHONE_SELF` (see
+  [the softphone spec](../softphone/SPEC.md)). Give each device its own login,
+  so a lost one can be cut off alone.
 - Open: how that file is created on a new device.
 
 ## 6. Open questions
@@ -74,14 +79,14 @@ Yocto release.
 
 Status: **not explored; nothing here has been tried on hardware.** The wheel
 works like a BlackBerry thumb wheel: roll to move through the peers, press to
-call.
+call and press again to hang up.
 
 ### What the UI accepts
 
 | Wheel action | Input |
 |---|---|
 | Roll one notch | One scroll-wheel step, or the Up/Down arrow key |
-| Press | Middle mouse button, or the Enter key |
+| Press (call, or hang up) | Enter key, or middle mouse button with the pointer over the wheel |
 
 ### Options
 
