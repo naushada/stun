@@ -376,7 +376,13 @@ Playback  AudioPlayback(device) → ma_device_start()
           media thread:     try_write()        → ring buffer
           miniaudio thread: playback_callback() ← ring buffer (silence if empty)
 
-WAV       read_wav() / write_wav()      only used by tests today
+Test devices (no hardware)
+          "tone" microphone    capture_callback() generates 440 Hz
+          "wav:<path>" speaker try_write() records; write_wav() on close
+
+WAV       read_wav() / write_wav()      also used by the "wav:" speaker
+
+Config    audio_device sets both; mic_device / speaker_device override it
 ```
 
 ## How one call flows

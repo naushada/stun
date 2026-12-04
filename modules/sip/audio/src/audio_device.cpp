@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 namespace sip::audio {
 
@@ -41,18 +43,47 @@ void install_audio_log(ma_context* context) {
                              ma_log_callback_init(ma_log_bridge, nullptr));
 }
 
+// "tone" capture: 440 Hz at a quarter of full scale.
+constexpr double kToneHz = 440.0;
+constexpr double kToneAmplitude = 8000.0;
+constexpr double kTwoPi = 6.28318530717958647692;
+// "wav:<path>" playback records up to this much (10 minutes).
+constexpr std::size_t kMaxRecorded = 10 * 60 * 8000;
+const std::string kWavPrefix = "wav:";
+
+struct CaptureState {
+    ma_pcm_rb* rb = nullptr;
+    bool tone = false;
+    double phase = 0;  // radians; continuous across callbacks
+};
+
 // The device callback fires on miniaudio's internal thread; we move samples
 // between it and the synchronous read()/write() via a PCM ring buffer.
 void capture_callback(ma_device* device, void* output, const void* input,
                       ma_uint32 frameCount) {
     (void)output;
-    auto* rb = static_cast<ma_pcm_rb*>(device->pUserData);
-    if (!input) return;
-    ma_uint32 n = frameCount;
-    void* dst = nullptr;
-    if (ma_pcm_rb_acquire_write(rb, &n, &dst) == MA_SUCCESS && dst && n > 0) {
-        std::memcpy(dst, input, n * kFrameBytes);
-        ma_pcm_rb_commit_write(rb, n);
+    auto* state = static_cast<CaptureState*>(device->pUserData);
+    if (!input && !state->tone) return;
+    // The ring may take the period in two pieces when it wraps.
+    ma_uint32 done = 0;
+    while (done < frameCount) {
+        ma_uint32 n = frameCount - done;
+        void* dst = nullptr;
+        if (ma_pcm_rb_acquire_write(state->rb, &n, &dst) != MA_SUCCESS || !dst || n == 0)
+            return;  // full: drop the rest
+        if (state->tone) {
+            auto* out = static_cast<int16_t*>(dst);
+            for (ma_uint32 i = 0; i < n; ++i) {
+                out[i] = static_cast<int16_t>(kToneAmplitude * std::sin(state->phase));
+                state->phase = std::fmod(state->phase + kTwoPi * kToneHz / kSampleRate,
+                                         kTwoPi);
+            }
+        } else {
+            std::memcpy(dst, static_cast<const int16_t*>(input) + done * kChannels,
+                        n * kFrameBytes);
+        }
+        ma_pcm_rb_commit_write(state->rb, n);
+        done += n;
     }
 }
 
@@ -77,6 +108,7 @@ struct AudioCapture::Impl {
     ma_context context{};
     ma_device device{};
     ma_pcm_rb rb{};
+    CaptureState state;
     bool context_ok = false;
     bool device_ok = false;
     bool rb_ok = false;
@@ -91,9 +123,11 @@ struct AudioCapture::Impl {
 };
 
 AudioCapture::AudioCapture(const std::string& device) : impl_(std::make_unique<Impl>()) {
-    // "null" forces miniaudio's null backend (capture = silence), which needs no
-    // hardware; anything else uses the platform default backend.
-    const bool null = (device == "null");
+    // "null" (silence) and "tone" run on miniaudio's null backend, which needs
+    // no hardware; anything else uses the platform default backend.
+    impl_->state.rb = &impl_->rb;
+    impl_->state.tone = (device == "tone");
+    const bool null = (device == "null" || impl_->state.tone);
     const ma_backend null_backends[] = {ma_backend_null};
     if (ma_context_init(null ? null_backends : nullptr, null ? 1 : 0, nullptr,
                         &impl_->context) != MA_SUCCESS)
@@ -106,7 +140,7 @@ AudioCapture::AudioCapture(const std::string& device) : impl_(std::make_unique<I
     config.capture.channels = kChannels;
     config.sampleRate = kSampleRate;
     config.dataCallback = capture_callback;
-    config.pUserData = &impl_->rb;
+    config.pUserData = &impl_->state;
     if (ma_device_init(&impl_->context, &config, &impl_->device) != MA_SUCCESS)
         return;
     impl_->device_ok = true;
@@ -163,17 +197,24 @@ struct AudioPlayback::Impl {
     bool device_ok = false;
     bool rb_ok = false;
     bool started = false;
+    std::string record_path;  // "wav:<path>": where to save what was played
+    std::vector<int16_t> recorded;
 
     ~Impl() {
         if (started) ma_device_stop(&device);
         if (device_ok) ma_device_uninit(&device);
         if (rb_ok) ma_pcm_rb_uninit(&rb);
         if (context_ok) ma_context_uninit(&context);
+        if (!record_path.empty() && !write_wav(record_path, recorded))
+            logging::log(logging::Level::Error, "audio", "could not write %s",
+                         record_path.c_str());
     }
 };
 
 AudioPlayback::AudioPlayback(const std::string& device) : impl_(std::make_unique<Impl>()) {
-    const bool null = (device == "null");
+    if (device.rfind(kWavPrefix, 0) == 0)
+        impl_->record_path = device.substr(kWavPrefix.size());
+    const bool null = (device == "null" || !impl_->record_path.empty());
     const ma_backend null_backends[] = {ma_backend_null};
     if (ma_context_init(null ? null_backends : nullptr, null ? 1 : 0, nullptr,
                         &impl_->context) != MA_SUCCESS)
@@ -208,6 +249,9 @@ bool AudioPlayback::valid() const {
 
 std::size_t AudioPlayback::try_write(const int16_t* in, std::size_t frames) {
     if (!impl_->started || frames == 0) return 0;
+    // Recorded as offered, so the file holds exactly what the caller played.
+    if (!impl_->record_path.empty() && impl_->recorded.size() + frames <= kMaxRecorded)
+        impl_->recorded.insert(impl_->recorded.end(), in, in + frames);
     ma_uint32 avail = ma_pcm_rb_available_write(&impl_->rb);
     if (avail == 0) return 0;
     ma_uint32 n = static_cast<ma_uint32>(std::min(frames, std::size_t{avail}));

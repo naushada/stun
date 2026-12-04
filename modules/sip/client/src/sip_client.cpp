@@ -64,6 +64,13 @@ struct SipClientImpl {
 
 namespace {
 
+// The call's microphone and speaker: the specific setting, else audio_device.
+void set_audio(sip::media::MediaWorker& worker, const Config& config) {
+    worker.set_audio(config.mic_device.empty() ? config.audio_device : config.mic_device,
+                     config.speaker_device.empty() ? config.audio_device
+                                                   : config.speaker_device);
+}
+
 // Log one exchanged SIP message (request or response) at debug level. The
 // shared logger emits single-line JSON, so the full text lands in the
 // "message" field and is searchable in Elasticsearch like the STUN logs.
@@ -188,7 +195,7 @@ void answer_incoming_call(SipClientImpl* impl) {
 
     auto worker = std::make_unique<sip::media::MediaWorker>();
     worker->set_port_range({impl->config.rtp_port_min, impl->config.rtp_port_max});
-    worker->set_audio(impl->config.audio_device, impl->config.audio_device);
+    set_audio(*worker, impl->config);
     if (!worker->set_media(0, remote_addr, remote_port)) {
         if (impl->incoming_handle)
             nua_respond(impl->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
@@ -529,7 +536,7 @@ bool SipClient::call(const std::string& to) {
     // its endpoint, and the peer's answer tells us where to send media.
     sip::media::MediaWorker media;
     if (!media.valid()) return false;
-    media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
+    set_audio(media, impl_->config);
     media.set_port_range({impl_->config.rtp_port_min, impl_->config.rtp_port_max});
     if (!media.set_media(0, "", 0)) return false;
 
@@ -582,7 +589,7 @@ bool SipClient::answer(std::chrono::milliseconds timeout) {
             nua_respond(impl_->incoming_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
         return false;
     }
-    media.set_audio(impl_->config.audio_device, impl_->config.audio_device);
+    set_audio(media, impl_->config);
     media.set_port_range({impl_->config.rtp_port_min, impl_->config.rtp_port_max});
 
     std::string remote_addr;

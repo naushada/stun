@@ -21,6 +21,8 @@ struct Config {
     std::string stun_server; // STUN server "host:port" for media reflexive addr; empty = none
     bool stun_enabled = false; // query the media reflexive address via STUN
     std::string audio_device; // capture/playback device; "null" = silence/discard
+    std::string mic_device;     // overrides audio_device, e.g. "tone"
+    std::string speaker_device; // overrides audio_device, e.g. "wav:/path.wav"
     std::chrono::milliseconds call_duration{10000}; // call(): hold time before BYE
     int rtp_port_min = 30000; // RTP/RTCP port range (keep inside the firewall's)
     int rtp_port_max = 40000;

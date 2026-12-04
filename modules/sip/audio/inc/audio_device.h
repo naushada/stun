@@ -15,8 +15,8 @@ namespace sip::audio {
 // Captures 16-bit mono 8 kHz linear PCM from an audio device.
 class AudioCapture {
 public:
-    // Open `device`: "null" forces miniaudio's null backend (silence, for tests);
-    // any other value uses the platform default device.
+    // Open `device`: "null" is silence and "tone" a 440 Hz sine, both without
+    // hardware; any other value uses the platform default device.
     explicit AudioCapture(const std::string& device = "default");
     ~AudioCapture();
     AudioCapture(const AudioCapture&) = delete;
@@ -38,6 +38,8 @@ private:
 // Plays 16-bit mono 8 kHz linear PCM to an audio device.
 class AudioPlayback {
 public:
+    // "null" discards; "wav:<path>" also saves what is written to that file when
+    // the object is destroyed; any other value uses the platform default device.
     explicit AudioPlayback(const std::string& device = "default");
     ~AudioPlayback();
     AudioPlayback(const AudioPlayback&) = delete;

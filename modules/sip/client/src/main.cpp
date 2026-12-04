@@ -85,6 +85,8 @@ int main(int argc, char** argv) {
     config.stun_server = cfg.string("stun_server").value_or("stun.l.google.com:19302");
     config.stun_enabled = cfg.boolean("stun_enabled").value_or(false);
     config.audio_device = cfg.string("audio_device").value_or("null");
+    config.mic_device = cfg.string("mic_device").value_or("");
+    config.speaker_device = cfg.string("speaker_device").value_or("");
     config.call_duration =
         std::chrono::milliseconds(cfg.integer("call_duration_ms").value_or(10000));
     config.rtp_port_min = static_cast<int>(cfg.integer("rtp_port_min").value_or(30000));

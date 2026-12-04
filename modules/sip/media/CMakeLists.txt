@@ -20,6 +20,7 @@ add_test(NAME sip-media COMMAND sip-media-test)
 
 add_executable(sip-media-worker-test test/media_worker_test.cpp)
 target_link_libraries(sip-media-worker-test PRIVATE sip_media_worker)
+target_include_directories(sip-media-worker-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../audio/test)
 add_test(NAME sip-media-worker COMMAND sip-media-worker-test)
 
 add_executable(sip-jitter-buffer-test test/jitter_buffer_test.cpp)

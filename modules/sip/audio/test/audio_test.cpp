@@ -1,5 +1,6 @@
 #include "audio_device.h"
 #include "g711.h"
+#include "tone_check.h"
 #include "wav.h"
 
 #include <cmath>
@@ -126,6 +127,32 @@ void test_null_device() {
 
 }  // namespace
 
+// The "tone" microphone: a steady 440 Hz sine, delivered in real time.
+void test_tone_capture() {
+    sip::audio::AudioCapture capture("tone");
+    CHECK(capture.valid());
+    std::vector<int16_t> got(4000);  // 0.5 s
+    CHECK(capture.read(got.data(), got.size()) == got.size());
+    CHECK(sip::audio::test::tone_ratio(got, 0, got.size()) > 0.98);
+}
+
+// The "wav:<path>" speaker records what is played to it, written on close.
+void test_wav_playback_records() {
+    const std::string path = "/tmp/playback_record_test.wav";
+    std::remove(path.c_str());
+    std::vector<int16_t> in(1600);
+    for (std::size_t i = 0; i < in.size(); ++i) in[i] = static_cast<int16_t>(i * 7);
+    {
+        sip::audio::AudioPlayback playback("wav:" + path);
+        CHECK(playback.valid());
+        CHECK(playback.try_write(in.data(), 800) == 800);
+        CHECK(playback.try_write(in.data() + 800, 800) == 800);
+    }
+    std::vector<int16_t> out;
+    CHECK(sip::audio::read_wav(path, out));
+    CHECK(out == in);
+}
+
 int main() {
     test_known_vectors();
     test_roundtrip();
@@ -134,6 +161,8 @@ int main() {
     test_wav_rejects_truncated();
     test_sine_pipeline();
     test_null_device();
+    test_tone_capture();
+    test_wav_playback_records();
 
     if (failures == 0) {
         std::printf("All audio tests passed.\n");

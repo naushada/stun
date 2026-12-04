@@ -1,8 +1,13 @@
 #include "media_worker.h"
 #include "sip_media.h"
+#include "tone_check.h"
+#include "wav.h"
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
 #include <thread>
 
 namespace {
@@ -161,6 +166,36 @@ void test_media_worker_send_pacing() {
     CHECK(worker.capture_dry() <= 3);
 }
 
+// A tone sent by one worker must come out of the other's speaker, unbroken.
+void test_media_worker_tone_end_to_end() {
+    const std::string path = "/tmp/media_worker_tone.wav";
+    std::remove(path.c_str());
+    {
+        sip::media::MediaWorker talker, listener;
+        talker.set_audio("tone", "null");
+        listener.set_audio("null", "wav:" + path);
+        CHECK(talker.set_media(0, "", 0));
+        CHECK(listener.set_media(0, "", 0));
+        talker.set_remote("127.0.0.1", listener.local_port());
+        listener.set_remote("127.0.0.1", talker.local_port());
+        CHECK(listener.start());
+        CHECK(talker.start());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        talker.stop();
+        listener.stop();
+    }  // joins the media threads, so the recording is complete
+
+    std::vector<int16_t> heard;
+    CHECK(sip::audio::read_wav(path, heard));
+    // 20 ms windows: all but the first and last must carry the tone.
+    std::size_t windows = heard.size() / 160, bad = 0;
+    for (std::size_t w = 1; w + 1 < windows; ++w)
+        if (sip::audio::test::tone_ratio(heard, w * 160, 160) < 0.9) ++bad;
+    std::printf("tone: heard_ms=%zu bad_windows=%zu\n", heard.size() / 8, bad);
+    CHECK(heard.size() >= 8000 * 3 / 2);  // 2 s less the 120 ms buffer and start-up
+    CHECK(bad == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -168,6 +203,7 @@ int main() {
     test_media_worker_packet_rate();
     test_media_worker_counts_bursts();
     test_media_worker_send_pacing();
+    test_media_worker_tone_end_to_end();
 
     if (failures == 0) {
         std::printf("All media worker tests passed.\n");
