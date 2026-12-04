@@ -50,6 +50,9 @@ public:
     // so a missing packet never blocks the loop.
     int try_receive(uint8_t* data, size_t max_len);
 
+    // The same, also giving the packet's RTP sequence number.
+    int try_receive(uint8_t* data, size_t max_len, uint16_t& seq);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

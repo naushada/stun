@@ -3,6 +3,7 @@
 #include "audio_device.h"
 #include "event_loop.h"
 #include "g711.h"
+#include "jitter_buffer.h"
 #include "sip_media.h"
 
 #include "log.h"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <vector>
 
 namespace sip::media {
 
@@ -38,6 +40,10 @@ constexpr std::size_t kMaxPendingFrames = 8;
 constexpr std::size_t kBacklogFrames = 3;
 // A tick this long after the previous one is counted as late.
 constexpr auto kLateTick = std::chrono::milliseconds(35);
+// Receive side: 6 packets = 120 ms, enough for the ~110 ms stalls seen on Wi-Fi.
+constexpr std::size_t kJitterFrames = 6;
+// Most playout slots caught up in one tick.
+constexpr int64_t kMaxSlotsPerTick = 16;
 
 }  // namespace
 
@@ -63,6 +69,11 @@ struct MediaWorker::Impl {
     std::atomic<std::chrono::milliseconds> max_tick_gap{std::chrono::milliseconds(0)};
     std::atomic<std::size_t> late_ticks{0};
     std::atomic<std::size_t> capture_dry{0};
+    std::atomic<std::size_t> played{0};
+    std::atomic<std::size_t> jb_lost{0};
+    std::atomic<std::size_t> jb_late{0};
+    std::atomic<std::size_t> jb_underruns{0};
+    std::atomic<std::size_t> jb_overflows{0};
 
     // Owned by the media thread only.
     std::unique_ptr<sip::audio::AudioCapture> capture;
@@ -74,6 +85,8 @@ struct MediaWorker::Impl {
     bool primed = false;  // the reserve frame has been built up
     bool sending = false;  // at least one packet has gone out
     std::chrono::steady_clock::time_point last_tick;
+    std::unique_ptr<JitterBuffer> jitter;
+    int64_t slots_played = 0;  // 20 ms playout slots handled since start
 
     void run() {
         framework::EventLoop loop;
@@ -108,6 +121,10 @@ struct MediaWorker::Impl {
         max_tick_gap.store(std::chrono::milliseconds(0));
         late_ticks.store(0);
         capture_dry.store(0);
+        jitter = std::make_unique<JitterBuffer>(kJitterFrames);
+        slots_played = 0;
+        played.store(0);
+        publish_jitter_stats();
         sent.store(0);
         received.store(0);
         running.store(true);
@@ -121,6 +138,7 @@ struct MediaWorker::Impl {
             timer_handle = 0;
         }
         if (session) loop.remove_read(session->rtp_socket());
+        publish_jitter_stats();
         capture.reset();
         playback.reset();
 
@@ -129,11 +147,14 @@ struct MediaWorker::Impl {
         SIP_LOG_NOTICE("sip",
                        "media stopped: local rtp port %d, remote %s, sent=%zu "
                        "received=%zu duration_ms=%lld max_tick_gap_ms=%lld "
-                       "late_ticks=%zu capture_dry=%zu",
+                       "late_ticks=%zu capture_dry=%zu played=%zu jb_lost=%zu "
+                       "jb_late=%zu jb_underruns=%zu jb_overflows=%zu",
                        session->local_port(), remote.c_str(), sent.load(),
                        received.load(), static_cast<long long>(duration.count()),
                        static_cast<long long>(max_tick_gap.load().count()),
-                       late_ticks.load(), capture_dry.load());
+                       late_ticks.load(), capture_dry.load(), played.load(),
+                       jb_lost.load(), jb_late.load(), jb_underruns.load(),
+                       jb_overflows.load());
     }
 
     // Capture -> u-law encode -> send, one packet per 20 ms tick. Capture runs
@@ -141,7 +162,9 @@ struct MediaWorker::Impl {
     // before the next frame is complete still has one to send. A second packet
     // goes out only when the backlog grows, so delay cannot build up.
     void on_tick() {
-        if (!running.load() || !capture) return;
+        if (!running.load()) return;
+        play_due();
+        if (!capture) return;
         note_tick();
         // Non-blocking: never stall the media event loop for an audio frame.
         constexpr std::size_t kCapacity = kMaxPendingFrames * kFramesPerPacket;
@@ -184,20 +207,49 @@ struct MediaWorker::Impl {
         if (session->send(ulaw, kFramesPerPacket) > 0) sent.fetch_add(1);
     }
 
-    // Receive -> u-law decode -> play (driven by RTP socket readability). Takes
-    // every waiting packet: packets arrive bunched, and one per event would
-    // leave the rest behind.
+    // Receive -> jitter buffer (driven by RTP socket readability). Takes every
+    // waiting packet: packets arrive bunched, and one per event would leave the
+    // rest behind.
     void on_rtp() {
         if (!running.load()) return;
         uint8_t ulaw[2048];
-        int16_t pcm[2048];
+        uint16_t seq = 0;
         for (int packets = 0; packets < kMaxPacketsPerEvent; ++packets) {
-            const int n = session->try_receive(ulaw, sizeof(ulaw));
+            const int n = session->try_receive(ulaw, sizeof(ulaw), seq);
             if (n <= 0) return;
-            sip::audio::ulaw_to_linear(ulaw, pcm, static_cast<std::size_t>(n));
-            if (playback) playback->try_write(pcm, static_cast<std::size_t>(n));
+            jitter->push(seq, ulaw, static_cast<std::size_t>(n));
             received.fetch_add(1);
         }
+    }
+
+    // Jitter buffer -> u-law decode -> play, one slot per 20 ms of elapsed
+    // time. Counting time rather than ticks keeps a late timer from leaving a
+    // growing backlog.
+    void play_due() {
+        const auto elapsed = std::chrono::steady_clock::now() - started_at;
+        const int64_t due = (elapsed + kSendInterval / 2) / kSendInterval;
+        if (due - slots_played > kMaxSlotsPerTick) slots_played = due - kMaxSlotsPerTick;
+        std::vector<uint8_t> frame;
+        int16_t pcm[2048];
+        for (; slots_played < due; ++slots_played) {
+            const auto slot = jitter->pop(frame);
+            if (slot == JitterBuffer::Slot::kFrame) {
+                sip::audio::ulaw_to_linear(frame.data(), pcm, frame.size());
+                if (playback) playback->try_write(pcm, frame.size());
+                played.fetch_add(1);
+            } else if (slot == JitterBuffer::Slot::kLost) {
+                std::memset(pcm, 0, kFramesPerPacket * sizeof(pcm[0]));
+                if (playback) playback->try_write(pcm, kFramesPerPacket);
+            }
+        }
+        publish_jitter_stats();
+    }
+
+    void publish_jitter_stats() {
+        jb_lost.store(jitter->lost());
+        jb_late.store(jitter->late());
+        jb_underruns.store(jitter->underruns());
+        jb_overflows.store(jitter->overflows());
     }
 };
 
@@ -298,6 +350,18 @@ std::size_t MediaWorker::late_ticks() const {
 
 std::size_t MediaWorker::capture_dry() const {
     return impl_->capture_dry.load();
+}
+
+std::size_t MediaWorker::frames_played() const {
+    return impl_->played.load();
+}
+
+std::size_t MediaWorker::frames_lost() const {
+    return impl_->jb_lost.load();
+}
+
+std::size_t MediaWorker::playout_underruns() const {
+    return impl_->jb_underruns.load();
 }
 
 }  // namespace sip::media

@@ -125,9 +125,11 @@ RtpSession* bind_pair(PortRange range) {
 // Take the next RTP packet and copy its payload; 0 when none is waiting. This
 // is the packet API on purpose: rtp_session_recv_with_ts() reads by timestamp
 // range, which lost 80 of 100 packets that arrived in bunches.
-int next_payload(RtpSession* session, uint32_t user_ts, uint8_t* data, size_t max_len) {
+int next_payload(RtpSession* session, uint32_t user_ts, uint8_t* data, size_t max_len,
+                 uint16_t* seq = nullptr) {
     mblk_t* packet = rtp_session_recvm_with_ts(session, user_ts);
     if (!packet) return 0;
+    if (seq) *seq = rtp_get_seqnumber(packet);
     unsigned char* payload = nullptr;
     int n = rtp_get_payload(packet, &payload);
     if (n > static_cast<int>(max_len)) n = static_cast<int>(max_len);
@@ -221,6 +223,11 @@ int MediaSession::receive(uint8_t* data, size_t max_len) {
 int MediaSession::try_receive(uint8_t* data, size_t max_len) {
     if (!impl_->session) return -1;
     return next_payload(impl_->session, impl_->recv_ts++, data, max_len);
+}
+
+int MediaSession::try_receive(uint8_t* data, size_t max_len, uint16_t& seq) {
+    if (!impl_->session) return -1;
+    return next_payload(impl_->session, impl_->recv_ts++, data, max_len, &seq);
 }
 
 }  // namespace sip::media

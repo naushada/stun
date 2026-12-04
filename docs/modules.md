@@ -313,8 +313,13 @@ parse_answer(sdp, addr&, port&)
 - The `media stopped` line also reports `max_tick_gap_ms` (longest wait between
   send ticks), `late_ticks` (35 ms or more) and `capture_dry` (ticks with no
   full frame to send), to tell a late timer from late capture.
-- On each readable RTP socket: every waiting packet is received, decoded and
-  played. Receive uses oRTP's packet API (`rtp_session_recvm_with_ts`).
+- On each readable RTP socket: every waiting packet is received into the jitter
+  buffer. Receive uses oRTP's packet API (`rtp_session_recvm_with_ts`).
+- `JitterBuffer` (`jitter_buffer.h`) reorders by sequence number and holds 6
+  packets (120 ms) before playing. One slot is played per 20 ms of elapsed time;
+  a missing packet plays as silence; if the buffer runs empty it rebuilds the
+  delay. The `media stopped` line reports `played`, `jb_lost`, `jb_late`,
+  `jb_underruns` and `jb_overflows`.
 - On stop it logs `media stopped:` with port, remote, `sent`, `received` and
   duration. The remote shown is the SDP one, not the switched one.
 
@@ -342,6 +347,8 @@ start()  ── kStart ───────────────────
                           on_rtp():   MediaSession::try_receive(), until empty
                                       → rtp_session_recvm_with_ts()
                                         (symmetric RTP switches destination here)
+                                      → JitterBuffer::push()
+                          play_due():  (each tick) JitterBuffer::pop()
                                       → ulaw_to_linear() → AudioPlayback::try_write()
 
 stop()   ── kStop ────────────────────►  stop_loop() → log "media stopped:"

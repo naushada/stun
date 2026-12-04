@@ -96,13 +96,19 @@ void test_media_worker_counts_bursts() {
         for (int i = 0; i < kPerBurst; ++i) peer.send(frame, sizeof(frame));
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));  // drain
     worker.stop();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::printf("burst: sent=%d received=%zu\n", kBursts * kPerBurst,
                 worker.packets_received());
     CHECK(worker.packets_received() == kBursts * kPerBurst);
+    // 100 ms clumps are within the jitter buffer: every frame plays in order.
+    std::printf("playout: played=%zu lost=%zu underruns=%zu\n", worker.frames_played(),
+                worker.frames_lost(), worker.playout_underruns());
+    CHECK(worker.frames_played() == kBursts * kPerBurst);
+    CHECK(worker.frames_lost() == 0);
+    CHECK(worker.playout_underruns() <= 1);  // the end of the stream
 }
 
 // 5 s of audio is 250 packets of 160 samples, one every 20 ms: no short frames,

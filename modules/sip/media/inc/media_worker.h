@@ -66,6 +66,12 @@ public:
     std::size_t late_ticks() const;
     std::size_t capture_dry() const;
 
+    // Receive side: frames played from the jitter buffer, slots whose packet
+    // was missing (played as silence), and times the buffer ran empty.
+    std::size_t frames_played() const;
+    std::size_t frames_lost() const;
+    std::size_t playout_underruns() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
