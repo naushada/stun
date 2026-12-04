@@ -1,7 +1,8 @@
 # Softphone specification
 
 Status: **the launcher (section 2), the messages (section 4) and the SIP
-client's control mode (section 6) are built; the Java UI is not.** Items marked *Decided* are
+client's control mode (section 6) are built. The Java UI (JavaFX, Java 25) is
+started in [`ui`](ui): event parsing and call state only, no window yet.** Items marked *Decided* are
 settled; *Proposed* ones are suggestions still to be agreed.
 
 ## 1. Goal (Decided)
@@ -134,12 +135,20 @@ Still missing:
    `INCOMING <sip-uri>` and a way to answer (perhaps the Call button).
 2. **Target hardware and OS**, and what drives the wheel (touch, mouse, a
    physical knob).
-3. **HTTP peer list:** URL, authentication, response format, refresh interval,
-   and what to show when it fails.
+3. **HTTP peer list:** the format is decided: plain UTF-8 text, one peer per
+   line, the SIP address, one space, then the name (which may contain spaces):
+
+   ```text
+   sip:alice@example.com:5080 Alice
+   sip:bob@example.com:5080 Bob
+   ```
+
+   The list's URL is given to the UI at startup. Still open: authentication,
+   refresh interval, and what to show when the query fails.
 4. **Configuration:** how the account and password reach the client (today:
    environment variables, see [configuration](../docs/configuration.md)); the
    launcher would pass them on.
-5. Java version and UI toolkit.
+5. *Decided:* Java 25 and JavaFX.
 6. Whether the softphone runs in a container (sound card and display must then
    be passed in) or directly on the device.
 

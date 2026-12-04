@@ -87,8 +87,13 @@ def snapshot(dest):
             shutil.copy2(source, dest / name)
 
 
-def check(tree, targets, tests):
+def check(tree, targets, tests, command=None, image=IMAGE):
     """Build and test the generated code in a container with no network."""
+    if command:
+        run = [ENGINE, "run", "--rm", "--network", "none", "-v", f"{tree}:/src:ro", "-w", "/src",
+               image, "sh", "-c", command]
+        result = subprocess.run(run, capture_output=True, text=True, errors="replace", timeout=600)
+        return result.returncode, result.stdout + result.stderr
     script = ('cmake -S /src -B /tmp/b -DCMAKE_CXX_FLAGS="$1" >/dev/null && shift && '
               'tests=$1 && shift && cmake --build /tmp/b -j --target "$@" 2>&1 && '
               'cd /tmp/b && timeout 300 ctest --no-tests=error --timeout 60 --output-on-failure -R "$tests" 2>&1')
@@ -103,13 +108,17 @@ def main():
     parser.add_argument("--task", required=True, help="task description")
     parser.add_argument("--context", action="append", default=[], help="file to show the model; repeat for the header and the tests")
     parser.add_argument("--out", required=True, help="source file the model writes, relative to the repository")
-    parser.add_argument("--target", action="append", required=True, help="CMake target to build")
-    parser.add_argument("--tests", required=True, help="ctest -R pattern")
+    parser.add_argument("--target", action="append", help="CMake target to build")
+    parser.add_argument("--tests", help="ctest -R pattern")
+    parser.add_argument("--check", help="instead of CMake: shell command run in the repository copy")
+    parser.add_argument("--image", default=IMAGE, help="container image to check in")
     parser.add_argument("--lessons", default="softphone/llm-lessons.md", help="rules sent with every task")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--no-apply", action="store_true", help="never write into the repository")
     args = parser.parse_args()
 
+    if not args.check and not (args.target and args.tests):
+        parser.error("give --check, or both --target and --tests")
     out = (ROOT / args.out).resolve()
     if not out.is_relative_to(ROOT) or "test" in out.relative_to(ROOT).parts:
         sys.exit("--out must be inside the repository and not a test")
@@ -125,7 +134,7 @@ def main():
     for name in args.context:
         prompt += f"\n--- {name} ---\n{(ROOT / name).read_text()}"
     messages = [
-        {"role": "system", "content": "You are a careful C++ developer. Reply with exactly one code block "
+        {"role": "system", "content": "You are a careful developer. Reply with exactly one code block "
                                       "holding the complete file, nothing else.\n\n" + (ROOT / args.lessons).read_text()},
         {"role": "user", "content": prompt},
     ]
@@ -140,8 +149,8 @@ def main():
                 print(f"round {number}: reply cut off")
                 break
             candidate.write_text(code)
-            (work / f"round{number}.cpp").write_text(code)
-            status, output = check(tree, args.target, args.tests)
+            (work / f"round{number}{out.suffix}").write_text(code)
+            status, output = check(tree, args.target, args.tests, args.check, args.image)
             (work / f"round{number}.log").write_text(output)
             verdict = "passed" if status == 0 else "failed"
             print(f"round {number}: {verdict} ({time.monotonic() - started:.0f} s)", flush=True)
