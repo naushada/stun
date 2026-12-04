@@ -13,7 +13,7 @@ New installation? Start with
 
 | Config file | Variables it reads |
 |---|---|
-| `sip.lua`, `sip-alice.lua`, `sip-bob.lua` | **required:** `SIP_SERVER` (`host:port`), `SIP_PASSWORD`. Optional: `SIP_USER`, `SIP_LOCAL_PORT`, `SIP_LOG_LEVEL`, `STUN_SERVER`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `MIC_DEVICE`, `SPEAKER_DEVICE` |
+| `sip.lua`, `sip-alice.lua`, `sip-bob.lua` | **required:** `SIP_SERVER` (`host:port`), `SIP_PASSWORD`. Optional: `SIP_USER`, `SIP_LOCAL_PORT`, `SIP_LOG_LEVEL`, `STUN_SERVER`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `MIC_DEVICE` (default `tone`), `SPEAKER_DEVICE` (default `wav:/rec/<alice, bob or sip>.wav`) |
 | `turn.lua` | **required:** `TURN_PASSWORD`. Optional: `TURN_USER`, `TURN_REALM`, `TURN_RELAY_ADDRESS` |
 | `config/*.lua` | see [Production deployment](#production-deployment) |
 
@@ -128,8 +128,27 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `speaker_device` | string | `""` | Overrides the speaker. `wav:/path.wav` = record to a file (up to 10 minutes, written when the call ends, overwritten by the next) |
 
 A device name other than these does not select that particular device; the
-platform default is used. In a container, real audio also needs the host's
-sound device passed through, which has not been tried.
+platform default is used.
+
+The sample (test) configs default to the `tone` microphone and a WAV speaker;
+`config/sip-prod.lua` defaults to `null` and takes `AUDIO_DEVICE`,
+`MIC_DEVICE` and `SPEAKER_DEVICE`.
+
+### Real audio in production
+
+For a real microphone or speaker use any device name other than `null`, `tone`
+or `wav:...`, for example `AUDIO_DEVICE=default`:
+
+- The image includes the ALSA library (`libasound2`).
+- `launch.sh` passes `/dev/snd` into the container when the host has it. With
+  `podman run` yourself, add `--device /dev/snd`.
+- The system default device is used; a particular card cannot be chosen yet.
+- On success the log shows `microphone opened: backend ALSA, device ...`. If no
+  device opens it shows `cannot open microphone` and the call carries on silent.
+
+**Not tried on real hardware.** It needs a Linux host with a sound card: a VPS
+has none, and containers on macOS cannot reach the Mac's microphone. There is
+no echo cancellation, so use a headset.
 
 ### Logging
 
@@ -266,6 +285,8 @@ SIP_SERVER=sip.example.com:5060
 # RTP_PORT_MIN=30000
 # RTP_PORT_MAX=40000
 # AUDIO_DEVICE=null
+# MIC_DEVICE=          # override one side of AUDIO_DEVICE
+# SPEAKER_DEVICE=      # e.g. wav:/rec/call.wav (also mount /rec)
 # CALL_DURATION_MS=0
 ```
 

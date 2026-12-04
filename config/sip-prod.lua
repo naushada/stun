@@ -34,6 +34,9 @@ return {
     rtp_port_min = number("RTP_PORT_MIN", 30000),
     rtp_port_max = number("RTP_PORT_MAX", 40000),
     audio_device = os.getenv("AUDIO_DEVICE") or "null",
+    -- Set only to override one side of audio_device.
+    mic_device = os.getenv("MIC_DEVICE"),
+    speaker_device = os.getenv("SPEAKER_DEVICE"),
     call_duration_ms = number("CALL_DURATION_MS", 0), -- 0 = until the peer hangs up
 
     -- Logging: no per-message SIP dumps in production.

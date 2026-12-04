@@ -76,6 +76,10 @@ alice|bob|sip)
   mkdir -p "$rec"
   opts+=(--network host --name "sip-$target"
          -v "$repo/$config:/app/sip.lua:ro" -v "$rec:/rec")
+  # Real microphone and speaker: pass the sound card in when the host has one.
+  if [ -d "${SND_DEVICE:-/dev/snd}" ]; then
+    opts+=(--device "${SND_DEVICE:-/dev/snd}")
+  fi
   command=(./build/sip-client)
   ;;
 turn)

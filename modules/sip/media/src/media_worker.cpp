@@ -110,6 +110,13 @@ struct MediaWorker::Impl {
 
         capture = std::make_unique<sip::audio::AudioCapture>(mic_device);
         playback = std::make_unique<sip::audio::AudioPlayback>(speaker_device);
+        // The call goes on, but say so: otherwise it is just silent.
+        if (!capture->valid())
+            SIP_LOG_ERROR("sip", "cannot open microphone '%s': nothing will be sent",
+                          mic_device.c_str());
+        if (!playback->valid())
+            SIP_LOG_ERROR("sip", "cannot open speaker '%s': nothing will be heard",
+                          speaker_device.c_str());
 
         loop.add_read(session->rtp_socket(), [this](int) { on_rtp(); });
         timer_handle = loop.add_timer(kSendInterval, [this] { on_tick(); });

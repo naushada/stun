@@ -153,6 +153,23 @@ void test_wav_playback_records() {
     CHECK(out == in);
 }
 
+// Asking for real hardware where there is none must fail, not quietly use
+// miniaudio's null backend and "play" silence.
+void test_real_device_without_hardware_fails() {
+#ifdef __APPLE__
+    std::printf("no-hardware test skipped: macOS has audio devices\n");
+#else
+    if (std::ifstream("/proc/asound/cards").good() && std::ifstream("/dev/snd/timer").good()) {
+        std::printf("no-hardware test skipped: this machine has /dev/snd\n");
+        return;
+    }
+    sip::audio::AudioCapture capture("default");
+    sip::audio::AudioPlayback playback("default");
+    CHECK(!capture.valid());
+    CHECK(!playback.valid());
+#endif
+}
+
 int main() {
     test_known_vectors();
     test_roundtrip();
@@ -163,6 +180,7 @@ int main() {
     test_null_device();
     test_tone_capture();
     test_wav_playback_records();
+    test_real_device_without_hardware_fails();
 
     if (failures == 0) {
         std::printf("All audio tests passed.\n");

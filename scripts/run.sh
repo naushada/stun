@@ -31,12 +31,13 @@ turn)
     sofia:latest ./build/turn-server "${@:2}"
   ;;
 sip)
+  mkdir -p run-log
   # Mount the host sip.lua read-only so config edits apply without a rebuild.
   # Secrets and test devices come from this shell's environment.
   exec "$engine" run --rm --network=host \
     -e SIP_SERVER -e SIP_USER -e SIP_PASSWORD -e SIP_LOCAL_PORT -e SIP_LOG_LEVEL \
     -e STUN_SERVER -e RTP_PORT_MIN -e RTP_PORT_MAX -e MIC_DEVICE -e SPEAKER_DEVICE \
-    -v "$PWD/sip.lua:/app/sip.lua:ro" sofia:latest ./build/sip-client "${@:2}"
+    -v "$PWD/sip.lua:/app/sip.lua:ro" -v "$PWD/run-log:/rec" sofia:latest ./build/sip-client "${@:2}"
   ;;
 *)
   echo "usage: $0 [client|server|turn|sip] [args...]" >&2

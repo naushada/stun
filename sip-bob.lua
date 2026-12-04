@@ -35,9 +35,10 @@ return {
 	rtp_port_min = number("RTP_PORT_MIN", 30000),
 	rtp_port_max = number("RTP_PORT_MAX", 40000),
 
-	-- Optional test devices, e.g. MIC_DEVICE=tone SPEAKER_DEVICE=wav:/rec/x.wav
-	mic_device = os.getenv("MIC_DEVICE"),
-	speaker_device = os.getenv("SPEAKER_DEVICE"),
+	-- Test defaults: send a 440 Hz tone and record what is heard (needs /rec
+	-- mounted). "null" gives silence / discards.
+	mic_device = os.getenv("MIC_DEVICE") or "tone",
+	speaker_device = os.getenv("SPEAKER_DEVICE") or "wav:/rec/bob.wav",
 
 	-- "debug" on "sip" logs every message on the wire as a single-line JSON
 	-- record, digest responses masked; log_hex adds the exact bytes (unmasked).

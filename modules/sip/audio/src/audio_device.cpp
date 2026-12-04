@@ -43,6 +43,32 @@ void install_audio_log(ma_context* context) {
                              ma_log_callback_init(ma_log_bridge, nullptr));
 }
 
+// "null" and the test devices run on miniaudio's null backend. Anything else
+// must reach real hardware, so the null backend is left out: miniaudio would
+// otherwise fall back to it and report success while playing silence.
+ma_result init_context(bool null, ma_context* context) {
+    if (null) {
+        const ma_backend backends[] = {ma_backend_null};
+        return ma_context_init(backends, 1, nullptr, context);
+    }
+    ma_backend enabled[MA_BACKEND_COUNT];
+    size_t count = 0;
+    if (ma_get_enabled_backends(enabled, MA_BACKEND_COUNT, &count) != MA_SUCCESS)
+        return MA_ERROR;
+    ma_backend real[MA_BACKEND_COUNT];
+    ma_uint32 n = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (enabled[i] != ma_backend_null && enabled[i] != ma_backend_custom)
+            real[n++] = enabled[i];
+    if (n == 0) return MA_NO_BACKEND;
+    return ma_context_init(real, n, nullptr, context);
+}
+
+void log_opened(const char* what, const ma_context& context, const char* name) {
+    logging::log(logging::Level::Notice, "audio", "%s opened: backend %s, device %s",
+                 what, ma_get_backend_name(context.backend), name);
+}
+
 // "tone" capture: 440 Hz at a quarter of full scale.
 constexpr double kToneHz = 440.0;
 constexpr double kToneAmplitude = 8000.0;
@@ -128,9 +154,7 @@ AudioCapture::AudioCapture(const std::string& device) : impl_(std::make_unique<I
     impl_->state.rb = &impl_->rb;
     impl_->state.tone = (device == "tone");
     const bool null = (device == "null" || impl_->state.tone);
-    const ma_backend null_backends[] = {ma_backend_null};
-    if (ma_context_init(null ? null_backends : nullptr, null ? 1 : 0, nullptr,
-                        &impl_->context) != MA_SUCCESS)
+    if (init_context(null, &impl_->context) != MA_SUCCESS)
         return;
     impl_->context_ok = true;
     install_audio_log(&impl_->context);
@@ -152,6 +176,7 @@ AudioCapture::AudioCapture(const std::string& device) : impl_(std::make_unique<I
 
     if (ma_device_start(&impl_->device) != MA_SUCCESS) return;
     impl_->started = true;
+    if (!null) log_opened("microphone", impl_->context, impl_->device.capture.name);
 }
 
 AudioCapture::~AudioCapture() = default;
@@ -215,9 +240,7 @@ AudioPlayback::AudioPlayback(const std::string& device) : impl_(std::make_unique
     if (device.rfind(kWavPrefix, 0) == 0)
         impl_->record_path = device.substr(kWavPrefix.size());
     const bool null = (device == "null" || !impl_->record_path.empty());
-    const ma_backend null_backends[] = {ma_backend_null};
-    if (ma_context_init(null ? null_backends : nullptr, null ? 1 : 0, nullptr,
-                        &impl_->context) != MA_SUCCESS)
+    if (init_context(null, &impl_->context) != MA_SUCCESS)
         return;
     impl_->context_ok = true;
     install_audio_log(&impl_->context);
@@ -239,6 +262,7 @@ AudioPlayback::AudioPlayback(const std::string& device) : impl_(std::make_unique
 
     if (ma_device_start(&impl_->device) != MA_SUCCESS) return;
     impl_->started = true;
+    if (!null) log_opened("speaker", impl_->context, impl_->device.playback.name);
 }
 
 AudioPlayback::~AudioPlayback() = default;
