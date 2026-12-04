@@ -313,6 +313,28 @@ void test_log_hex_when_enabled() {
     CHECK(count(log, "response=\\\"***\\\"") == 2);
 }
 
+// A whole call between two clients: whatever one sends the other receives, so
+// every message must appear once as OUT and once as IN, none dropped.
+void test_log_has_every_call_message() {
+    const auto previous = logging::get_level("sip");
+    logging::set_level("sip", logging::Level::Debug);
+    const std::string log = capture_stderr([] { test_answer_incoming_call(); });
+    logging::set_level("sip", previous);
+
+    for (const char* start : {"INVITE ", "ACK ", "BYE ", "SIP/2.0 200 "}) {
+        const std::size_t out = count(log, std::string("SIP OUT text=") + start);
+        const std::size_t in = count(log, std::string("SIP IN text=") + start);
+        std::printf("log %s: out=%zu in=%zu\n", start, out, in);
+        CHECK(out >= 1);
+        CHECK(out == in);
+    }
+    // Sofia's dump lacks the bodies we send; they are marked, and our SDP is
+    // logged with the offer and the answer instead.
+    CHECK(count(log, "-byte body sent, not in Sofia's dump]") == 2);
+    CHECK(count(log, "SIP OUT INVITE target=") == 1);
+    CHECK(count(log, "sdp=v=0") == 2);
+}
+
 void test_message_proxy_auth_and_from() {
     FakeServer server(407, "200 OK");
     {
@@ -403,6 +425,7 @@ int main() {
     test_register_wrong_password();
     test_log_shows_auth_exchange();
     test_log_hex_when_enabled();
+    test_log_has_every_call_message();
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
     test_serve_survives_calls();

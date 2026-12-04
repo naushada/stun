@@ -89,6 +89,7 @@ void log_message(const char* direction, const std::string& message, bool log_hex
 struct WireTrace {
     std::string path;  // empty = not tracing
     bool log_hex = false;
+    std::streamoff consumed = 0;  // bytes of the file already logged
 
     void open(bool hex) {
         log_hex = hex;
@@ -100,28 +101,44 @@ struct WireTrace {
     }
 
     // Log every message dumped since the last call. Each is a line
-    // "sent|recv N bytes ...:" followed by the N bytes of the message.
+    // "sent|recv N bytes ...:", the message, then a "\v\n" separator. For a
+    // sent message Sofia writes only the headers, though N counts the body too,
+    // so the separator, not N, marks the end.
     void drain() {
         if (path.empty()) return;
         std::ifstream in(path, std::ios::binary);
+        in.seekg(consumed);
         const std::string data((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
         if (data.empty()) return;
         std::size_t pos = 0;
+        std::size_t done = 0;  // end of the last complete line or message
         while (pos < data.size()) {
             std::size_t eol = data.find('\n', pos);
             if (eol == std::string::npos) break;
             const std::string head = data.substr(pos, eol - pos);
             pos = eol + 1;
             const bool send = head.rfind("sent ", 0) == 0;
-            if (!send && head.rfind("recv ", 0) != 0) continue;
+            if (!send && head.rfind("recv ", 0) != 0) {
+                done = pos;
+                continue;
+            }
             const std::size_t len = std::strtoul(head.c_str() + 5, nullptr, 10);
-            if (len == 0 || pos + len > data.size()) break;
-            log_message(send ? "SIP OUT" : "SIP IN", data.substr(pos, len), log_hex);
-            pos += len;
+            std::size_t end = pos + len;
+            if (end + 2 > data.size() || data.compare(end, 2, "\v\n") != 0)
+                end = data.find("\v\n", pos);
+            if (end == std::string::npos) break;  // still being written
+            std::string message = data.substr(pos, end - pos);
+            if (send && message.size() < len)
+                message += "[" + std::to_string(len - message.size()) +
+                           "-byte body sent, not in Sofia's dump]";
+            log_message(send ? "SIP OUT" : "SIP IN", message, log_hex);
+            pos = end + 2;
+            done = pos;
         }
-        // Sofia appends, so emptying the file is safe and keeps it small.
-        if (::truncate(path.c_str(), 0) != 0) path.clear();
+        // Never empty the file: Sofia's stack thread appends to it while we
+        // read. A message still being written is picked up next time.
+        consumed += static_cast<std::streamoff>(done);
     }
 
     ~WireTrace() {
@@ -265,8 +282,7 @@ void answer_incoming_call(SipClientImpl* impl) {
     const std::string answer_sdp = sip::sdp::build_offer(answer_addr, answer_port);
 
     if (impl->incoming_handle) {
-        SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE (sdp_bytes=%zu)",
-                      answer_sdp.size());
+        SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE sdp=%s", answer_sdp.c_str());
         // SIPTAG_PAYLOAD_STR copies the body into Sofia's own home; allocating
         // in the long-lived client home would leak once per incoming call.
         nua_respond(impl->incoming_handle, SIP_200_OK,
@@ -576,8 +592,8 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
     if (!impl_->handle) return false;
 
     impl_->auth_attempted = false;
-    SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s offer_bytes=%zu", to.c_str(),
-                  offer.size());
+    SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s sdp=%s", to.c_str(),
+                  offer.c_str());
     if (offer.empty()) {
         nua_invite(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
                    SIPTAG_TO_STR(to.c_str()), TAG_NULL());
@@ -676,6 +692,7 @@ bool SipClient::answer(std::chrono::milliseconds timeout) {
     const std::string answer_sdp = sip::sdp::build_offer(answer_addr, answer_port);
 
     if (impl_->incoming_handle) {
+        SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE sdp=%s", answer_sdp.c_str());
         nua_respond(impl_->incoming_handle, SIP_200_OK,
                     SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                     SIPTAG_PAYLOAD_STR(answer_sdp.c_str()), TAG_NULL());

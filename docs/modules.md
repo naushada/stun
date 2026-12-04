@@ -244,7 +244,10 @@ Main config keys: `from`, `registrar`, `username`, `password`, `local_url`,
 SIP debug logging reads Sofia's transport dump (`TPTAG_DUMP`) from a private
 temporary file, so `SIP OUT` / `SIP IN` records are what went on the wire,
 including authenticated requests. Digest responses are masked; `log_hex = true`
-adds the unmasked bytes for replay.
+adds the unmasked bytes for replay. The file grows with every message until the client
+exits. Sofia's dump omits the body of messages we **send** (marked in the
+record, and missing from its hex), so our SDP is logged on the `SIP OUT INVITE`
+and `SIP OUT 200 OK to INVITE` lines. Received messages are complete.
 
 ### Call flow: SIP client
 
