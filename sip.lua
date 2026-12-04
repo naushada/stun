@@ -10,8 +10,11 @@ return {
 	local_url = "sip:0.0.0.0:5090;transport=udp",
 	-- local_port = 5090,
 	-- local_interface = "eth0",   -- optional: pin a specific interface
-	-- Per-module log levels. "debug" on "sip" logs every exchanged message as
-	-- a single-line JSON record (text + hex, replayable with xxd -r -p).
+	-- Add each SIP message's exact bytes as hex to the debug log, for replay
+	-- (xxd -r -p). The hex is not masked: it includes the digest response.
+	log_hex = false,
+	-- Per-module log levels. "debug" on "sip" logs every message on the wire as
+	-- a single-line JSON record, with digest responses masked.
 	log_level = {
 		sip = "debug",
 		rtp = "debug", -- oRTP internals, bridged into the same JSON log

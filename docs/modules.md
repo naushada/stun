@@ -239,7 +239,12 @@ How it works:
 
 Main config keys: `from`, `registrar`, `username`, `password`, `local_url`,
 `stun_enabled`, `stun_server`, `rtp_port_min`, `rtp_port_max`,
-`call_duration_ms`, `audio_device`, `log_level`.
+`call_duration_ms`, `audio_device`, `log_level`, `log_hex`.
+
+SIP debug logging reads Sofia's transport dump (`TPTAG_DUMP`) from a private
+temporary file, so `SIP OUT` / `SIP IN` records are what went on the wire,
+including authenticated requests. Digest responses are masked; `log_hex = true`
+adds the unmasked bytes for replay.
 
 ### Call flow: SIP client
 

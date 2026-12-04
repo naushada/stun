@@ -1,5 +1,6 @@
 #include "crypto.h"
 #include "local_addr.h"
+#include "log.h"
 #include "sip_client.h"
 #include "udp_socket.h"
 
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -246,6 +248,71 @@ void test_register_wrong_password() {
     CHECK(server.challenged == 2);
 }
 
+// Everything written to stderr (where the logger goes) while `body` runs.
+template <typename Body>
+std::string capture_stderr(Body body) {
+    char path[] = "/tmp/sip_log_XXXXXX";
+    const int file = ::mkstemp(path);
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    ::dup2(file, STDERR_FILENO);
+    body();
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::string out;
+    ::lseek(file, 0, SEEK_SET);
+    char buf[4096];
+    for (ssize_t n; (n = ::read(file, buf, sizeof(buf))) > 0;)
+        out.append(buf, static_cast<std::size_t>(n));
+    ::close(file);
+    ::unlink(path);
+    return out;
+}
+
+std::string registration_log(bool log_hex) {
+    const auto previous = logging::get_level("sip");
+    logging::set_level("sip", logging::Level::Debug);
+    FakeServer server(401, "200 OK");
+    const std::string out = capture_stderr([&] {
+        auto config = auth_config(server, "secret");
+        config.log_hex = log_hex;
+        sip::client::SipClient client(std::move(config));
+        CHECK(client.run());
+    });
+    server.stop();
+    logging::set_level("sip", previous);
+    return out;
+}
+
+std::size_t count(const std::string& text, const std::string& what) {
+    std::size_t n = 0;
+    for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
+    return n;
+}
+
+// Both directions are logged as sent on the wire, including our authenticated
+// requests, with the digest response masked and no hex by default. Three
+// REGISTERs go out: unauthenticated, authenticated, and the unregister at exit.
+void test_log_shows_auth_exchange() {
+    const std::string log = registration_log(false);
+    CHECK(count(log, "SIP OUT text=REGISTER ") == 3);
+    CHECK(count(log, "SIP IN text=SIP/2.0 401 ") == 1);
+    CHECK(count(log, "SIP IN text=SIP/2.0 200 ") >= 1);
+    CHECK(count(log, "Authorization:Digest ") == 2);  // as Sofia writes it
+    CHECK(count(log, "response=\\\"***\\\"") == 2);
+    CHECK(count(log, "401 challenge: sending credentials") == 1);
+    CHECK(count(log, " hex=") == 0);
+    CHECK(count(log, "message unavailable") == 0);
+}
+
+// log_hex adds the exact bytes, for replay; the readable text stays masked.
+void test_log_hex_when_enabled() {
+    const std::string log = registration_log(true);
+    CHECK(count(log, " hex=5245474953544552") == 3);  // "REGISTER"
+    CHECK(count(log, "response=\\\"***\\\"") == 2);
+}
+
 void test_message_proxy_auth_and_from() {
     FakeServer server(407, "200 OK");
     {
@@ -334,6 +401,8 @@ int main() {
     test_answer_incoming_call();
     test_register_digest_auth();
     test_register_wrong_password();
+    test_log_shows_auth_exchange();
+    test_log_hex_when_enabled();
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
     test_serve_survives_calls();

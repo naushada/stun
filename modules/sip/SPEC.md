@@ -103,8 +103,9 @@ Requirements:
   case-sensitive: `Alice` does not match `sip:alice@…`. Use one spelling in the
   `subscriber` table, `username` and the URI (lower case recommended).
 - **Secrets:** never log the password. Do not commit configs holding real
-  passwords. The debug SIP log contains the `Authorization` header (digest
-  response), so treat those logs as sensitive.
+  passwords. The debug SIP log masks the digest `response` in `Authorization`
+  and `Proxy-Authorization`; `log_hex = true` adds the unmasked bytes, so treat
+  those logs as sensitive.
 
 ## 5. oRTP (media)
 

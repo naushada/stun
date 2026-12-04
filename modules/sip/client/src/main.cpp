@@ -94,9 +94,11 @@ int main(int argc, char** argv) {
     config.register_refresh_ms =
         static_cast<int>(cfg.integer("register_refresh_ms").value_or(3600000));
 
+    config.log_hex = cfg.boolean("log_hex").value_or(false);
+
     // Per-module log levels, e.g. log_level = { sip = "debug" }. "debug" on
-    // module "sip" logs every exchanged message as a JSON record (text + hex,
-    // replayable with xxd -r -p). Modules left out keep the global level.
+    // module "sip" logs every message on the wire as a JSON record, digest
+    // responses masked; log_hex adds the exact bytes (replay with xxd -r -p). Modules left out keep the global level.
     for (const auto& [module, level] : cfg.string_table("log_level"))
         logging::set_level(module, logging::parse_level(level));
 

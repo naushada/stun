@@ -214,8 +214,9 @@ On the server, `journalctl -u kamailio -f` should show the REGISTER and a 200 OK
 Captured with `log_level = { sip = "debug" }` in `sip.lua`, client in serve
 mode (`./scripts/run.sh sip -a serve`) against Kamailio 6.1.6 on the VPS. The
 logger emits one JSON object per line; the `message` field carries the
-direction, the full SIP text, and the same bytes as hex — replay a captured
-message with:
+direction and the full SIP text, with the digest `response` masked. With
+`log_hex = true` in the config the exact bytes follow as hex (not masked) —
+replay a captured message with:
 
 ```bash
 jq -r 'select(.message|startswith("SIP IN text="))|.message' client.log |

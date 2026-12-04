@@ -18,14 +18,20 @@
 #include <sofia-sip/sip_protos.h>
 #include <sofia-sip/sip_status.h>
 #include <sofia-sip/sip_tag.h>
+#include <sofia-sip/tport_tag.h>
 #include <sofia-sip/su.h>
 #include <sofia-sip/su_alloc.h>
 #include <sofia-sip/su_wait.h>
 #include <sofia-sip/url.h>
 
+#include <stdlib.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -35,7 +41,96 @@ namespace sip::client {
 // "Not waiting for a response". Cannot be 0: that is nua_i_error.
 constexpr int kNoEvent = -1;
 
+namespace {
+
+// Replace the digest response (derived from the password) in the credential
+// headers, so logs can be shared.
+std::string mask_digest(std::string message) {
+    std::size_t line = 0;
+    while (line < message.size()) {
+        std::size_t end = message.find("\r\n", line);
+        if (end == std::string::npos) end = message.size();
+        if (end == line) break;  // end of headers
+        const char* at = message.c_str() + line;
+        if (::strncasecmp(at, "Authorization:", 14) == 0 ||
+            ::strncasecmp(at, "Proxy-Authorization:", 20) == 0) {
+            const std::size_t key = message.find("response=\"", line);
+            if (key != std::string::npos && key < end) {
+                const std::size_t value = key + 10;
+                const std::size_t quote = message.find('"', value);
+                if (quote != std::string::npos && quote < end) {
+                    message.replace(value, quote - value, "***");
+                    end = message.find("\r\n", line);
+                }
+            }
+        }
+        line = end + 2;
+    }
+    return message;
+}
+
+// One SIP message at debug level, as a single-line JSON record. With log_hex
+// the exact bytes follow, unmasked, for replay (xxd -r -p).
+void log_message(const char* direction, const std::string& message, bool log_hex) {
+    const std::string text = mask_digest(message);
+    if (!log_hex) {
+        SIP_LOG_DEBUG("sip", "%s text=%s", direction, text.c_str());
+        return;
+    }
+    const std::vector<uint8_t> bytes(message.begin(), message.end());
+    SIP_LOG_DEBUG("sip", "%s text=%s hex=%s", direction, text.c_str(),
+                  framework::hex_encode(bytes).c_str());
+}
+
+}  // namespace
+
+// Reads the messages Sofia's transport dumps to a private temporary file: the
+// only view of what actually goes on the wire, including our own requests.
+struct WireTrace {
+    std::string path;  // empty = not tracing
+    bool log_hex = false;
+
+    void open(bool hex) {
+        log_hex = hex;
+        char name[] = "/tmp/sip_trace_XXXXXX";  // created readable by us only
+        const int fd = ::mkstemp(name);
+        if (fd < 0) return;
+        ::close(fd);
+        path = name;
+    }
+
+    // Log every message dumped since the last call. Each is a line
+    // "sent|recv N bytes ...:" followed by the N bytes of the message.
+    void drain() {
+        if (path.empty()) return;
+        std::ifstream in(path, std::ios::binary);
+        const std::string data((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        if (data.empty()) return;
+        std::size_t pos = 0;
+        while (pos < data.size()) {
+            std::size_t eol = data.find('\n', pos);
+            if (eol == std::string::npos) break;
+            const std::string head = data.substr(pos, eol - pos);
+            pos = eol + 1;
+            const bool send = head.rfind("sent ", 0) == 0;
+            if (!send && head.rfind("recv ", 0) != 0) continue;
+            const std::size_t len = std::strtoul(head.c_str() + 5, nullptr, 10);
+            if (len == 0 || pos + len > data.size()) break;
+            log_message(send ? "SIP OUT" : "SIP IN", data.substr(pos, len), log_hex);
+            pos += len;
+        }
+        // Sofia appends, so emptying the file is safe and keeps it small.
+        if (::truncate(path.c_str(), 0) != 0) path.clear();
+    }
+
+    ~WireTrace() {
+        if (!path.empty()) ::unlink(path.c_str());
+    }
+};
+
 struct SipClientImpl {
+    WireTrace trace;
     Config config;
     su_home_t home[1];
     url_t* url = nullptr;
@@ -69,45 +164,6 @@ void set_audio(sip::media::MediaWorker& worker, const Config& config) {
     worker.set_audio(config.mic_device.empty() ? config.audio_device : config.mic_device,
                      config.speaker_device.empty() ? config.audio_device
                                                    : config.speaker_device);
-}
-
-// Log one exchanged SIP message (request or response) at debug level. The
-// shared logger emits single-line JSON, so the full text lands in the
-// "message" field and is searchable in Elasticsearch like the STUN logs.
-void log_message(const char* direction, msg_t* msg) {
-    size_t len = 0;
-    if (char* text = msg_as_string(msg_home(msg), msg, msg_object(msg), 0, &len)) {
-        // Text for reading, hex for replay (xxd -r -p).
-        const std::vector<uint8_t> bytes(text, text + len);
-        SIP_LOG_DEBUG("sip", "%s text=%s hex=%s", direction, text,
-                      framework::hex_encode(bytes).c_str());
-    }
-}
-
-void log_sip_message(nua_t* nua, const char* direction) {
-    if (!nua || !::logging::enabled(::logging::Level::Debug, "sip")) return;
-
-    // The callback only carries the parsed sip_t; the wire messages live in
-    // the saved event.
-    nua_saved_event_t saved[1];
-    if (nua_save_event(nua, saved) < 0) return;
-
-    const nua_event_data_t* data = nua_event_data(saved);
-    msg_t* msg = data ? data->e_msg : nullptr;
-    msg_t* request = nua_saved_event_request(saved);
-
-    // For a response event the saved event also holds the request it answers;
-    // that is the only place outgoing requests are visible.
-    if (request && request != msg) log_message("SIP OUT", request);
-
-    if (!msg) msg = request;
-    if (!msg) msg = nua_current_request(nua);
-    if (msg)
-        log_message(direction, msg);
-    else
-        SIP_LOG_DEBUG("sip", "%s (message unavailable)", direction);
-
-    nua_destroy_event(saved);
 }
 
 // Strip scheme, userinfo, and any ";params?query#fragment" from a SIP(S) URI,
@@ -182,6 +238,8 @@ bool answer_challenge(SipClientImpl* impl, int status, nua_handle_t* nh,
     const std::string credentials = std::string(challenge->au_scheme) + ":" + realm +
                                     ":" + impl->config.username + ":" +
                                     impl->config.password;
+    SIP_LOG_NOTICE("sip", "%d challenge: sending credentials for user '%s'", status,
+                   impl->config.username.c_str());
     nua_authenticate(nh, NUTAG_AUTH(credentials.c_str()), TAG_NULL());
     return true;
 }
@@ -233,8 +291,8 @@ void send_register(SipClientImpl* impl) {
         std::max<long long>(1, impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
     const std::string expires = std::to_string(expires_s);
 
-    // nua does not surface outgoing requests, so log the parameters that make
-    // the request replayable/filterable next to the received text+hex records.
+    // One short, filterable line; the message itself is logged from the wire
+    // trace.
     SIP_LOG_DEBUG("sip", "SIP OUT REGISTER target=%s from=%s contact=%s expires=%s",
                   registrar, from,
                   impl->config.contact.empty() ? "(nua)" : impl->config.contact.c_str(),
@@ -265,7 +323,7 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
 
     // status 0 marks the outgoing request (nua reports it while it is in
     // flight); everything else carries a received request or response.
-    log_sip_message(nua, status == 0 ? "SIP OUT" : "SIP IN");
+    impl->trace.drain();
 
     // A challenge that we can answer is not a final result.
     if ((status == 401 || status == 407) &&
@@ -405,12 +463,17 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
     if (!local_url.empty())
         impl_->url = url_make(impl_->home, local_url.c_str());
 
+    if (::logging::enabled(::logging::Level::Debug, "sip"))
+        impl_->trace.open(impl_->config.log_hex);
+
     if (impl_->url) {
         impl_->nua = nua_create(impl_->root, callback,
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_URL(impl_->url),
                                 NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
+                                TAG_IF(!impl_->trace.path.empty(),
+                                       TPTAG_DUMP(impl_->trace.path.c_str())),
                                 TAG_NULL());
         nua_set_params(impl_->nua,
                NTATAG_SIPFLAGS(MSG_FLG_COMPACT),
@@ -420,6 +483,8 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
+                                TAG_IF(!impl_->trace.path.empty(),
+                                       TPTAG_DUMP(impl_->trace.path.c_str())),
                                 TAG_NULL());
 }
 
@@ -438,6 +503,7 @@ SipClient::~SipClient() {
         // other pending events can break su_root_run early, so loop until done.
         impl_->shutdown_done = false;
         while (!impl_->shutdown_done) su_root_run(impl_->root);
+        impl_->trace.drain();  // the last messages sent
         nua_destroy(impl_->nua);
         impl_->nua = nullptr;
     }

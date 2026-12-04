@@ -27,6 +27,7 @@ struct Config {
     int rtp_port_min = 30000; // RTP/RTCP port range (keep inside the firewall's)
     int rtp_port_max = 40000;
     int register_refresh_ms = 3600000; // re-REGISTER interval in milliseconds
+    bool log_hex = false; // add each SIP message's exact bytes to the debug log
 };
 
 struct SipClientImpl;  // opaque
