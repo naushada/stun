@@ -89,15 +89,24 @@ check "bob saw the hang-up" 'await "media stopped" 10 /out/bob.log'
 sleep 2
 shot 4-ended
 
-# A second call with the Call button, ended by stopping the launcher.
+# A second call with the Call button, ended by pressing the wheel.
 xdotool mousemove 120 325 click 1
 check "second call connected" 'await "media negotiated" 10 /out/alice.log 2'
+sleep 3
+xdotool mousemove 240 160 click 2
+check "a wheel press hangs up" 'await "media stopped" 10 /out/alice.log 2'
+check "bob saw it" 'await "media stopped" 10 /out/bob.log 2'
+sleep 2  # presses just after a call ends are ignored
+
+# A third call, ended by stopping the launcher.
+xdotool mousemove 120 325 click 1
+check "third call connected" 'await "media negotiated" 10 /out/alice.log 3'
 sleep 3
 kill -TERM $launcher
 wait $launcher
 echo "     launcher exit status $? (1 is expected when it is stopped)"
-check "second call ended for bob" 'await "media stopped" 10 /out/bob.log 2'
-check "second call ended for alice" 'await "media stopped" 1 /out/alice.log 2'
+check "third call ended for bob" 'await "media stopped" 10 /out/bob.log 3'
+check "third call ended for alice" 'await "media stopped" 1 /out/alice.log 3'
 check "alice unregistered" 'grep -qE "Expires: ?0|expires=0" /out/alice.log'
 check "no SIP stack errors" '! grep -q "stack error" /out/alice.log /out/bob.log'
 check "nothing left running" '! pgrep -f "SoftphoneApp|a control" >/dev/null'

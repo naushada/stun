@@ -53,7 +53,11 @@ public final class ViewTest {
 
     // one detent of a thumb wheel; positive is away from the user (up the list)
     private static void roll(SoftphoneView v, double delta) {
-        v.wheel.fireEvent(new ScrollEvent(ScrollEvent.SCROLL, 0, 0, 0, 0, false, false, false, false,
+        roll(v.wheel, delta);
+    }
+
+    private static void roll(javafx.scene.Node node, double delta) {
+        node.fireEvent(new ScrollEvent(ScrollEvent.SCROLL, 0, 0, 0, 0, false, false, false, false,
                 false, false, 0, delta, 0, delta, ScrollEvent.HorizontalTextScrollUnits.NONE, 0,
                 ScrollEvent.VerticalTextScrollUnits.NONE, 0, 0, null));
     }
@@ -63,8 +67,16 @@ public final class ViewTest {
         click(v, button);
     }
 
+    private static void press(javafx.scene.Node node, MouseButton button) {
+        click(node, button);
+    }
+
     private static void click(SoftphoneView v, MouseButton button) {
-        v.wheel.fireEvent(new MouseEvent(MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0, button, 1, false,
+        click(v.wheel, button);
+    }
+
+    private static void click(javafx.scene.Node node, MouseButton button) {
+        node.fireEvent(new MouseEvent(MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0, button, 1, false,
                 false, false, false, false, button == MouseButton.MIDDLE, false, false, false, true, null));
     }
 
@@ -159,6 +171,76 @@ public final class ViewTest {
         key(v, KeyCode.UP);  // moving the wheel also counts as having seen it
         key(v, KeyCode.ENTER);
         check(sent.size() == before + 2, "call after moving");
+    }
+
+    private static void on(javafx.scene.Node node, javafx.scene.input.KeyCode code, String typed) {
+        node.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, false, false, false));
+        if (!typed.isEmpty()) {
+            node.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, typed, "", KeyCode.UNDEFINED, false, false, false, false));
+        }
+        node.fireEvent(new KeyEvent(KeyEvent.KEY_RELEASED, "", "", code, false, false, false, false));
+    }
+
+    private static void keyboard() {
+        List<String> done = new ArrayList<>();
+        java.util.function.Consumer<java.util.Optional<String>> result = r -> done.add(r.orElse("(keep)"));
+
+        // nobody there: the earlier value is used
+        KeyboardView k = new KeyboardView("Password", true, 3, result);
+        check(k.countdown.getText().contains("3"), "countdown shown " + k.countdown.getText());
+        k.tick();
+        k.tick();
+        check(done.isEmpty(), "not yet");
+        k.tick();
+        k.tick();
+        check(done.equals(List.of("(keep)")), "expired once " + done);
+
+        // any input stops the countdown for good: a roll, a press or a key
+        for (int way = 0; way < 3; way++) {
+            done.clear();
+            k = new KeyboardView("Password", true, 3, result);
+            if (way == 0) on(k, KeyCode.DOWN, "");
+            if (way == 1) on(k, KeyCode.ENTER, "");
+            if (way == 2) on(k, KeyCode.X, "x");
+            for (int i = 0; i < 10; i++) {
+                k.tick();
+            }
+            check(done.isEmpty() && !k.countdown.isVisible(), "input " + way + " stops the countdown " + done);
+        }
+
+        // typing with the wheel; the password is masked except the last character
+        done.clear();
+        k = new KeyboardView("Password", true, 15, result);
+        on(k, KeyCode.ENTER, "");  // a
+        on(k, KeyCode.DOWN, "");
+        on(k, KeyCode.ENTER, "");  // b
+        check(k.entry.getText().equals("\u2022b_"), "masked [" + k.entry.getText() + "]");
+        for (int i = 0; i < 100 && !k.selectedLabel().equals(KeyboardModel.ENTER); i++) {
+            on(k, KeyCode.DOWN, "");
+        }
+        Scene scene = new Scene(k, 480, 360);
+        scene.getStylesheets().add(SoftphoneApp.class.getResource("softphone.css").toExternalForm());
+        k.applyCss();
+        k.layout();
+        shot(scene, "keyboard");
+        on(k, KeyCode.ENTER, "");
+        on(k, KeyCode.ENTER, "");
+        check(done.equals(List.of("ab")), "saved once " + done);
+
+        // Enter with nothing typed keeps the earlier value; a name is not masked
+        done.clear();
+        k = new KeyboardView("Username", false, 0, result);
+        check(!k.countdown.isVisible(), "nothing saved: no countdown");
+        on(k, KeyCode.A, "n");
+        on(k, KeyCode.B, "o");
+        check(k.entry.getText().equals("no_"), "shown [" + k.entry.getText() + "]");
+        on(k, KeyCode.BACK_SPACE, "\b");
+        on(k, KeyCode.BACK_SPACE, "\b");
+        for (int i = 0; i < 100 && !k.selectedLabel().equals(KeyboardModel.ENTER); i++) {
+            roll(k, -40);
+        }
+        press(k, MouseButton.MIDDLE);
+        check(done.equals(List.of("(keep)")), "empty entry " + done);
     }
 
     private static String chosen(SoftphoneView v) {
@@ -256,6 +338,7 @@ public final class ViewTest {
                 run();
                 thumbWheel();
                 refreshing();
+                keyboard();
             } catch (Throwable t) {
                 t.printStackTrace();
                 failures++;
