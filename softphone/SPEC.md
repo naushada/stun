@@ -1,6 +1,6 @@
 # Softphone specification
 
-Status: **design only, nothing here is built.** Items marked *Decided* are
+Status: **mostly design; only the message parsing of section 4 is built.** Items marked *Decided* are
 settled; *Proposed* ones are suggestions still to be agreed.
 
 ## 1. Goal (Decided)
@@ -43,9 +43,19 @@ sets up the pipes between them.
 - Each process closes the pipe ends it does not use, otherwise end of file is
   never seen.
 
-## 4. Messages (Proposed)
+## 4. Messages (Decided)
 
-UTF-8, one message per line ending in `\n`, words separated by one space.
+Parsing and formatting are implemented in
+[`modules/sip/control`](../modules/sip/control/inc/control_protocol.h); nothing
+uses it yet.
+
+UTF-8, one message per line, words separated by one space.
+
+- A line ends in `\n` only. `\r\n` is rejected, so Java must not use the
+  platform line separator.
+- A line is at most 512 bytes, not counting the `\n`.
+- `<sip-uri>` starts with `sip:`. `sips:` is not accepted.
+- Incoming calls are left out for now (section 7).
 
 | Java to C++ | Meaning |
 |---|---|

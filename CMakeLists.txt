@@ -39,6 +39,7 @@ add_subdirectory(modules/sip/client)
 add_subdirectory(modules/sip/sdp)
 add_subdirectory(modules/sip/media)
 add_subdirectory(modules/sip/audio)
+add_subdirectory(modules/sip/control)
 
 # Install layout, used by packaging (see yocto/SPEC.md). The libraries are
 # static, so only the programs and the production configs are installed.
