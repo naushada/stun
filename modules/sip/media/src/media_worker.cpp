@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -31,6 +32,10 @@ constexpr std::size_t kFramesPerPacket = 160;  // 20 ms of 8 kHz PCMU
 constexpr auto kSendInterval = std::chrono::milliseconds(20);
 // Bounds one callback, so a flood cannot starve the command channel.
 constexpr int kMaxPacketsPerEvent = 50;
+// Send side: captured frames that may wait, and the backlog (after the regular
+// packet) at which one extra packet is sent.
+constexpr std::size_t kMaxPendingFrames = 8;
+constexpr std::size_t kBacklogFrames = 3;
 
 }  // namespace
 
@@ -59,8 +64,9 @@ struct MediaWorker::Impl {
     std::unique_ptr<sip::audio::AudioPlayback> playback;
     int timer_handle = 0;
     std::chrono::steady_clock::time_point started_at;
-    int16_t frame[kFramesPerPacket];  // captured audio awaiting a full packet
-    std::size_t frame_fill = 0;
+    int16_t pending[kMaxPendingFrames * kFramesPerPacket];  // captured, not sent
+    std::size_t pending_fill = 0;
+    bool primed = false;  // the reserve frame has been built up
 
     void run() {
         framework::EventLoop loop;
@@ -88,7 +94,8 @@ struct MediaWorker::Impl {
         loop.add_read(session->rtp_socket(), [this](int) { on_rtp(); });
         timer_handle = loop.add_timer(kSendInterval, [this] { on_tick(); });
         started_at = std::chrono::steady_clock::now();
-        frame_fill = 0;
+        pending_fill = 0;
+        primed = false;
         sent.store(0);
         received.store(0);
         running.store(true);
@@ -114,21 +121,35 @@ struct MediaWorker::Impl {
                        received.load(), static_cast<long long>(duration.count()));
     }
 
-    // Capture -> u-law encode -> send (driven by the 20 ms timer). Only whole
-    // packets are sent, and every one that is ready: a late or early tick must
-    // neither split a frame nor leave a backlog behind.
+    // Capture -> u-law encode -> send, one packet per 20 ms tick. Capture runs
+    // on its own clock, so one frame is held in reserve: a tick that comes just
+    // before the next frame is complete still has one to send. A second packet
+    // goes out only when the backlog grows, so delay cannot build up.
     void on_tick() {
         if (!running.load() || !capture) return;
-        for (int packets = 0; packets < kMaxPacketsPerEvent; ++packets) {
-            // Non-blocking: never stall the media event loop for an audio frame.
-            frame_fill += capture->try_read(frame + frame_fill,
-                                            kFramesPerPacket - frame_fill);
-            if (frame_fill < kFramesPerPacket) return;
-            uint8_t ulaw[kFramesPerPacket];
-            sip::audio::linear_to_ulaw(frame, ulaw, kFramesPerPacket);
-            frame_fill = 0;
-            if (session->send(ulaw, kFramesPerPacket) > 0) sent.fetch_add(1);
+        // Non-blocking: never stall the media event loop for an audio frame.
+        constexpr std::size_t kCapacity = kMaxPendingFrames * kFramesPerPacket;
+        pending_fill += capture->try_read(pending + pending_fill,
+                                          kCapacity - pending_fill);
+        if (!primed) {
+            if (pending_fill < 2 * kFramesPerPacket) return;
+            primed = true;
         }
+        if (pending_fill < kFramesPerPacket) {
+            primed = false;  // ran dry: rebuild the reserve
+            return;
+        }
+        send_frame();
+        if (pending_fill >= kBacklogFrames * kFramesPerPacket) send_frame();
+    }
+
+    void send_frame() {
+        uint8_t ulaw[kFramesPerPacket];
+        sip::audio::linear_to_ulaw(pending, ulaw, kFramesPerPacket);
+        pending_fill -= kFramesPerPacket;
+        std::memmove(pending, pending + kFramesPerPacket,
+                     pending_fill * sizeof(pending[0]));
+        if (session->send(ulaw, kFramesPerPacket) > 0) sent.fetch_add(1);
     }
 
     // Receive -> u-law decode -> play (driven by RTP socket readability). Takes

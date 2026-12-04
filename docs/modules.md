@@ -306,8 +306,10 @@ parse_answer(sdp, addr&, port&)
 
 **`MediaWorker`** runs media on its own thread so it cannot stall signalling.
 - The signalling thread sends start/stop over a socket pair.
-- Every 20 ms: capture → G.711 encode → send. Only whole 160-sample packets,
-  and all that are ready.
+- Every 20 ms: capture → G.711 encode → send one whole 160-sample packet. One
+  frame is held in reserve so that capture timing cannot leave a tick empty
+  (adds about 20 ms of delay); a second packet goes out only if three or more
+  frames are still waiting.
 - On each readable RTP socket: every waiting packet is received, decoded and
   played. Receive uses oRTP's packet API (`rtp_session_recvm_with_ts`).
 - On stop it logs `media stopped:` with port, remote, `sent`, `received` and
@@ -330,8 +332,9 @@ start()  ── kStart ───────────────────
                                            add_read(rtp socket → on_rtp())
                                            add_timer(20 ms → on_tick())
 
-                          on_tick():  AudioCapture::try_read() until 160 samples
-                                      → linear_to_ulaw() → MediaSession::send()
+                          on_tick():  AudioCapture::try_read() into the backlog
+                                      → send_frame(): linear_to_ulaw()
+                                        → MediaSession::send()
                                       → rtp_session_send_with_ts()
                           on_rtp():   MediaSession::try_receive(), until empty
                                       → rtp_session_recvm_with_ts()

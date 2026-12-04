@@ -105,7 +105,8 @@ void test_media_worker_counts_bursts() {
     CHECK(worker.packets_received() == kBursts * kPerBurst);
 }
 
-// 5 s of audio is 250 packets of 160 samples: no short frames, no skipped ones.
+// 5 s of audio is 250 packets of 160 samples, one every 20 ms: no short frames,
+// no back-to-back pairs and no skipped ticks (a few allowed for scheduling).
 void test_media_worker_send_pacing() {
     sip::media::MediaSession peer(0);
     sip::media::MediaWorker worker;
@@ -115,15 +116,23 @@ void test_media_worker_send_pacing() {
     std::size_t got = 0;
     std::size_t short_frames = 0;
     uint8_t buf[2048];
+    std::size_t bunched = 0;  // under 5 ms after the previous packet
+    std::size_t late = 0;     // 35 ms or more after it
+    auto last = std::chrono::steady_clock::now();
     CHECK(worker.start());
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < end) {
         const int n = peer.try_receive(buf, sizeof(buf));
         if (n > 0) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto gap = now - last;
+            if (got && gap < std::chrono::milliseconds(5)) ++bunched;
+            if (got && gap >= std::chrono::milliseconds(35)) ++late;
+            last = now;
             ++got;
             if (n != 160) ++short_frames;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     worker.stop();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -132,6 +141,9 @@ void test_media_worker_send_pacing() {
                 short_frames);
     CHECK(worker.packets_sent() >= 245 && worker.packets_sent() <= 255);
     CHECK(short_frames == 0);
+    std::printf("spacing: bunched=%zu late=%zu\n", bunched, late);
+    CHECK(bunched <= 2);
+    CHECK(late <= 2);
 }
 
 }  // namespace
