@@ -39,3 +39,15 @@ add_subdirectory(modules/sip/client)
 add_subdirectory(modules/sip/sdp)
 add_subdirectory(modules/sip/media)
 add_subdirectory(modules/sip/audio)
+
+# Install layout, used by packaging (see yocto/SPEC.md). The libraries are
+# static, so only the programs and the production configs are installed.
+include(GNUInstallDirs)
+install(TARGETS sip-client stun-client stun-server turn-server
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES config/sip-prod.lua config/turn-prod.lua
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/stun/config)
+
+add_test(NAME install-layout
+         COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                 -P ${CMAKE_SOURCE_DIR}/cmake/install_test.cmake)

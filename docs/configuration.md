@@ -74,6 +74,22 @@ SIP_LOG_LEVEL=notice ./scripts/launch.sh alice               # quieter log
 The program runs in the foreground; stop it with Ctrl-C. To keep a log:
 `./scripts/launch.sh alice 2>&1 | tee alice.log`.
 
+## Installing without a container
+
+After building (as in the `Dockerfile`):
+
+```sh
+cmake --install build --prefix /usr/local   # DESTDIR=... for packaging
+```
+
+| Installed | Path under the prefix |
+|---|---|
+| `sip-client`, `stun-client`, `stun-server`, `turn-server` | `bin/` |
+| `sip-prod.lua`, `turn-prod.lua` | `share/stun/config/` |
+
+The installed `sip-client` looks for `sip.lua` in the current directory: pass
+`-c <path>` for any other config.
+
 ## Command lines
 
 | Program | Usage |

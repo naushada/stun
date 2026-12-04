@@ -40,8 +40,10 @@ Yocto release.
 
 ## 4. Work needed in this repository
 
-- **No `install()` rules** in the CMake files: a recipe would have nothing to
-  install. Add them for the programs and configs.
+- Done: `cmake --install` puts `sip-client`, `stun-client`, `stun-server` and
+  `turn-server` in `bin/`, and the production configs in `share/stun/config/`.
+  A recipe or systemd unit passes the config path (`sip-client -c ...`) or
+  copies it under `/etc`.
 - Programs must cross-compile; tests that run during the build must not be
   required.
 - `lua5.4` is looked up first, then `lua`: check the name the image provides,
