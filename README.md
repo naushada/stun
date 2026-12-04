@@ -25,15 +25,16 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 2. Clone and build: `git clone https://github.com/naushada/stun.git`, then
    `cd stun && podman build -t sofia:latest .`
 3. **A SIP account** on your server (for Kamailio see
-   [the setup guide](docs/kamailio-contabo-setup.md)), and your server address
-   in the config's `from` and `registrar`.
-4. **Passwords are not stored in the repository.** `sip.lua` and `turn.lua` read
-   them from the environment and stop if they are missing. Create one env file
+   [the setup guide](docs/kamailio-contabo-setup.md)).
+4. **Server addresses and passwords are not set in the configs.** They come
+   from the environment; the SIP client stops without `SIP_SERVER` and
+   `SIP_PASSWORD`, and TURN without `TURN_PASSWORD`. Create one env file
    per account, outside the repository, readable only by you:
 
    ```sh
    mkdir -p ~/.sip && chmod 700 ~/.sip
-   (umask 077; read -rsp 'SIP password: ' p; echo; printf 'SIP_PASSWORD=%s\n' "$p" > ~/.sip/alice.env)
+   (umask 077; read -rp 'SIP server (host:port): ' s; read -rsp 'SIP password: ' p; echo
+    printf 'SIP_SERVER=%s\nSIP_PASSWORD=%s\n' "$s" "$p" > ~/.sip/alice.env)
    ```
 
    Write the value without quotes. Use it with
@@ -43,7 +44,10 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 5. **Firewall** (public hosts): UDP for the SIP port and `30000-40000` (RTP);
    for TURN, `3478`, `5349` and the relay ports.
 
-Then run, for example, `./scripts/run.sh sip -a serve`. All settings:
+Then run `./scripts/launch.sh alice` (uses `~/.sip/alice.env`; builds the image
+if it is missing, `--build` rebuilds). Usage:
+`./scripts/launch.sh [--build] <alice|bob|sip|turn|stun-server|stun-client> [program args]`;
+see [launch.sh](docs/configuration.md#launchsh) for the arguments. All settings:
 [configuration reference](docs/configuration.md).
 
 ## Documentation

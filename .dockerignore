@@ -26,3 +26,7 @@ Containerfile
 
 # This file
 .dockerignore
+
+# Local logs, captures and recordings (may hold credentials)
+run-log
+*.pcap

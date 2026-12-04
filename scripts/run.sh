@@ -26,7 +26,7 @@ turn)
   # static -p mapping cannot publish. The config is mounted read-only.
   # -e NAME passes the variable through from this shell, if it is set.
   exec "$engine" run --rm --network host \
-    -e TURN_PASSWORD \
+    -e TURN_PASSWORD -e TURN_USER -e TURN_REALM -e TURN_RELAY_ADDRESS \
     -v "$PWD/turn.lua:/app/turn.lua:ro" \
     sofia:latest ./build/turn-server "${@:2}"
   ;;
@@ -34,7 +34,8 @@ sip)
   # Mount the host sip.lua read-only so config edits apply without a rebuild.
   # Secrets and test devices come from this shell's environment.
   exec "$engine" run --rm --network=host \
-    -e SIP_USER -e SIP_PASSWORD -e MIC_DEVICE -e SPEAKER_DEVICE \
+    -e SIP_SERVER -e SIP_USER -e SIP_PASSWORD -e SIP_LOCAL_PORT -e SIP_LOG_LEVEL \
+    -e STUN_SERVER -e RTP_PORT_MIN -e RTP_PORT_MAX -e MIC_DEVICE -e SPEAKER_DEVICE \
     -v "$PWD/sip.lua:/app/sip.lua:ro" sofia:latest ./build/sip-client "${@:2}"
   ;;
 *)

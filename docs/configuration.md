@@ -13,13 +13,66 @@ New installation? Start with
 
 | Config file | Variables it reads |
 |---|---|
-| `sip.lua` | `SIP_PASSWORD` (required), `SIP_USER`, `MIC_DEVICE`, `SPEAKER_DEVICE` |
-| `turn.lua` | `TURN_PASSWORD` (required) |
+| `sip.lua`, `sip-alice.lua`, `sip-bob.lua` | **required:** `SIP_SERVER` (`host:port`), `SIP_PASSWORD`. Optional: `SIP_USER`, `SIP_LOCAL_PORT`, `SIP_LOG_LEVEL`, `STUN_SERVER`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `MIC_DEVICE`, `SPEAKER_DEVICE` |
+| `turn.lua` | **required:** `TURN_PASSWORD`. Optional: `TURN_USER`, `TURN_REALM`, `TURN_RELAY_ADDRESS` |
 | `config/*.lua` | see [Production deployment](#production-deployment) |
 
 Environment variables are visible to anyone with root on the host (for example
 through `podman inspect`): this keeps secrets out of Git, it is not a secret
 store.
+
+## launch.sh
+
+Builds the image if it is missing and runs one program in it.
+
+```text
+./scripts/launch.sh [--build] <target> [program arguments...]
+```
+
+The order matters: `--build` comes before the target, and everything after the
+target is passed to the program.
+
+| Argument | Needed | Meaning |
+|---|---|---|
+| `--build` | after `git pull` or a code change | Rebuild even if the image exists |
+| `<target>` | always | See below |
+| program arguments | depends on the target | As in [Command lines](#command-lines) |
+
+| Target | Program and config | Settings from | Program arguments |
+|---|---|---|---|
+| `alice` | `sip-client`, `sip-alice.lua` | `~/.sip/alice.env`, shell | `-a`, `-t`, `-b`; none = `serve` |
+| `bob` | `sip-client`, `sip-bob.lua` | `~/.sip/bob.env`, shell | same |
+| `sip` | `sip-client`, `sip.lua` | `~/.sip/sip.env`, shell | same |
+| `turn` | `turn-server`, `turn.lua` | `~/.sip/turn.env`, shell | none |
+| `stun-server` | `stun-server` | shell | `[port]`; only `3478` is published |
+| `stun-client` | `stun-client` | shell | `[host[:port]]` |
+
+A variable set in the shell overrides the env file.
+
+| Script variable | Default | Meaning |
+|---|---|---|
+| `ENGINE` | `podman`, else `docker` | Container engine |
+| `IMAGE` | `sofia:latest` | Image name |
+| `SIP_ENV_DIR` | `~/.sip` | Where the env files are |
+| `REC_DIR` | `<repo>/run-log` | Mounted at `/rec` for recordings (SIP targets) |
+
+Examples (replace `host:port` with your server):
+
+```sh
+./scripts/launch.sh --help
+./scripts/launch.sh --build bob -a register                  # check the login
+./scripts/launch.sh alice                                    # wait for calls
+./scripts/launch.sh bob -a call -t sip:alice@host:port       # call
+./scripts/launch.sh bob -a message -t sip:alice@host:port -b "hello"
+MIC_DEVICE=tone ./scripts/launch.sh bob -a call -t sip:alice@host:port
+SPEAKER_DEVICE=wav:/rec/alice.wav ./scripts/launch.sh alice  # record
+SIP_LOG_LEVEL=notice ./scripts/launch.sh alice               # quieter log
+./scripts/launch.sh turn
+./scripts/launch.sh stun-client stun.l.google.com:19302
+```
+
+The program runs in the foreground; stop it with Ctrl-C. To keep a log:
+`./scripts/launch.sh alice 2>&1 | tee alice.log`.
 
 ## Command lines
 

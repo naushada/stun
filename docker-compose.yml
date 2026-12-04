@@ -5,6 +5,11 @@ services:
     network_mode: host
     volumes:
       - ./sip-alice.lua:/app/sip.lua:ro
+    # SIP_SERVER and SIP_PASSWORD, kept outside the repository (see README, Prerequisites).
+    env_file: ${HOME}/.sip/alice.env
+    environment:  # passed through from your shell when set
+      - MIC_DEVICE
+      - SPEAKER_DEVICE
     command: ["./build/sip-client", "-a", "serve"]
     restart: unless-stopped
 
@@ -16,8 +21,13 @@ services:
       - alice
     volumes:
       - ./sip-bob.lua:/app/sip.lua:ro
+    # SIP_SERVER and SIP_PASSWORD, kept outside the repository (see README, Prerequisites).
+    env_file: ${HOME}/.sip/bob.env
+    environment:  # passed through from your shell when set
+      - MIC_DEVICE
+      - SPEAKER_DEVICE
     # Replace with your CLI flags for placing a call, or keep in serve/interactive mode:
-    command: ["./build/sip-client", "-a", "call", "-t", "sip:alice@217.217.253.235:5080"]
+    command: ["./build/sip-client", "-a", "call", "-t", "sip:alice@${SIP_SERVER:?export SIP_SERVER=host:port}"]
     stdin_open: true
     tty: true
 
