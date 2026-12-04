@@ -24,13 +24,18 @@ server)
 turn)
   # Host networking: each allocation binds an ephemeral relay port, which a
   # static -p mapping cannot publish. The config is mounted read-only.
+  # -e NAME passes the variable through from this shell, if it is set.
   exec "$engine" run --rm --network host \
+    -e TURN_PASSWORD \
     -v "$PWD/turn.lua:/app/turn.lua:ro" \
     sofia:latest ./build/turn-server "${@:2}"
   ;;
 sip)
   # Mount the host sip.lua read-only so config edits apply without a rebuild.
-  exec "$engine" run --rm --network=host -v "$PWD/sip.lua:/app/sip.lua:ro" sofia:latest ./build/sip-client "${@:2}"
+  # Secrets and test devices come from this shell's environment.
+  exec "$engine" run --rm --network=host \
+    -e SIP_USER -e SIP_PASSWORD -e MIC_DEVICE -e SPEAKER_DEVICE \
+    -v "$PWD/sip.lua:/app/sip.lua:ro" sofia:latest ./build/sip-client "${@:2}"
   ;;
 *)
   echo "usage: $0 [client|server|turn|sip] [args...]" >&2

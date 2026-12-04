@@ -2,7 +2,8 @@
 return {
     realm = "stun",
     username = "user",
-    password = "secret",
+    -- Never write the password here: set TURN_PASSWORD.
+    password = assert(os.getenv("TURN_PASSWORD"), "TURN_PASSWORD is not set"),
     relay_address = "127.0.0.1",
     port = 3478,
     tls_port = 5349,   -- 0 disables TLS

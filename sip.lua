@@ -19,7 +19,13 @@ return {
 		sip = "debug",
 		rtp = "debug", -- oRTP internals, bridged into the same JSON log
 		-- audio = "debug", -- miniaudio device/backend messages
-		-- stun = "notice",
+		-- client = "notice", -- STUN queries
 	},
 	stun_enabled = true,
+	username = os.getenv("SIP_USER") or "alice",
+	-- Never write the password here: set SIP_PASSWORD (see README, Prerequisites).
+	password = assert(os.getenv("SIP_PASSWORD"), "SIP_PASSWORD is not set"),
+	-- Optional test devices, e.g. MIC_DEVICE=tone SPEAKER_DEVICE=wav:/rec/x.wav
+	mic_device = os.getenv("MIC_DEVICE"),
+	speaker_device = os.getenv("SPEAKER_DEVICE"),
 }

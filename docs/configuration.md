@@ -8,6 +8,19 @@ with `os.getenv`, which the production files in [`config/`](../config) do.
 Write numbers as `5090`, not `"5090"`, and booleans as `true`, not `"true"`.
 Unknown keys are ignored without a warning, so check spelling.
 
+New installation? Start with
+[Prerequisites](../README.md#prerequisites-new-installation).
+
+| Config file | Variables it reads |
+|---|---|
+| `sip.lua` | `SIP_PASSWORD` (required), `SIP_USER`, `MIC_DEVICE`, `SPEAKER_DEVICE` |
+| `turn.lua` | `TURN_PASSWORD` (required) |
+| `config/*.lua` | see [Production deployment](#production-deployment) |
+
+Environment variables are visible to anyone with root on the host (for example
+through `podman inspect`): this keeps secrets out of Git, it is not a secret
+store.
+
 ## Command lines
 
 | Program | Usage |
@@ -90,8 +103,8 @@ troubleshooting, not in normal operation.
 | `tls_key` | string | `""` | PEM private key. If either is empty, a self-signed certificate is generated |
 
 The server refuses to start without `username` and `password`, which also
-catches a wrong config path. The sample `turn.lua` sets `user` / `secret` for
-local testing: never use it on a public host.
+catches a wrong config path. The sample `turn.lua` uses user `user` and reads
+`TURN_PASSWORD`; it relays on `127.0.0.1`, for local testing.
 
 Relay ports are chosen by the operating system (not configurable), so the
 firewall must allow that range. Lifetimes are fixed: allocation 600 s (client

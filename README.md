@@ -18,6 +18,34 @@ the client's reflexive address in a `XOR-MAPPED-ADDRESS` attribute.
 - Built-in leveled logging library with syslog semantics (see [Logging](#logging)).
 - Appliance log shipping via chrony + syslog-ng (see [Log shipping](#log-shipping-appliance)).
 
+## Prerequisites (new installation)
+
+1. **Podman** (preferred) or Docker, and Git. Compilers and libraries come from
+   the image; nothing else is needed on the host.
+2. Clone and build: `git clone https://github.com/naushada/stun.git`, then
+   `cd stun && podman build -t sofia:latest .`
+3. **A SIP account** on your server (for Kamailio see
+   [the setup guide](docs/kamailio-contabo-setup.md)), and your server address
+   in the config's `from` and `registrar`.
+4. **Passwords are not stored in the repository.** `sip.lua` and `turn.lua` read
+   them from the environment and stop if they are missing. Create one env file
+   per account, outside the repository, readable only by you:
+
+   ```sh
+   mkdir -p ~/.sip && chmod 700 ~/.sip
+   (umask 077; read -rsp 'SIP password: ' p; echo; printf 'SIP_PASSWORD=%s\n' "$p" > ~/.sip/alice.env)
+   ```
+
+   Write the value without quotes. Use it with
+   `podman run --env-file ~/.sip/alice.env ...`, or for the scripts export it in
+   your shell: `set -a; . ~/.sip/alice.env; set +a` (only for a password without
+   spaces or shell characters). TURN uses `TURN_PASSWORD` the same way.
+5. **Firewall** (public hosts): UDP for the SIP port and `30000-40000` (RTP);
+   for TURN, `3478`, `5349` and the relay ports.
+
+Then run, for example, `./scripts/run.sh sip -a serve`. All settings:
+[configuration reference](docs/configuration.md).
+
 ## Documentation
 
 - [Configuration reference](docs/configuration.md): every option, defaults and production setup
