@@ -99,6 +99,7 @@ echo "     launcher exit status $? (1 is expected when it is stopped)"
 check "second call ended for bob" 'await "media stopped" 10 /out/bob.log 2'
 check "second call ended for alice" 'await "media stopped" 1 /out/alice.log 2'
 check "alice unregistered" 'grep -qE "Expires: ?0|expires=0" /out/alice.log'
+check "no SIP stack errors" '! grep -q "stack error" /out/alice.log /out/bob.log'
 check "nothing left running" '! pgrep -f "SoftphoneApp|a control" >/dev/null'
 
 echo "--- audio"

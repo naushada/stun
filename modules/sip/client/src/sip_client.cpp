@@ -253,8 +253,7 @@ void callback(nua_event_t event, int status, char const* phrase, nua_t* nua,
     } else if (event == nua_i_ack) {
         // ACK to our 200 OK — nothing to send.
     } else if (event == nua_i_bye) {
-        impl->incoming_bye = true;
-        if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+        impl->incoming_bye = true;  // Sofia has already replied 200
         if (impl->serve_mode) {
             if (impl->worker) {
                 impl->worker->stop();
@@ -268,8 +267,7 @@ void callback(nua_event_t event, int status, char const* phrase, nua_t* nua,
         if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
         if (!impl->serve_mode) su_root_break(impl->root);
     } else if (event == nua_i_message) {
-        // Incoming MESSAGE: respond 200 OK.
-        if (nh) nua_respond(nh, SIP_200_OK, TAG_NULL());
+        // Sofia has already replied 200.
     } else if (event == nua_r_register && impl->serve_mode) {
         // 1xx responses (nua reports a 100 while the request is in flight) are
         // not a completed registration.
@@ -284,8 +282,7 @@ void callback(nua_event_t event, int status, char const* phrase, nua_t* nua,
         impl->status = status;
         impl->done = true;
         if (event == nua_r_invite && status >= 200 && status < 300 && nh) {
-            nua_ack(nh, TAG_NULL());
-            // Capture the SDP answer body from the 200 OK.
+            // Sofia sends the ACK itself. Capture the SDP answer from the 200 OK.
             if (sip_msg && sip_msg->sip_payload) {
                 impl->answer_sdp.assign(sip_msg->sip_payload->pl_data,
                                         sip_msg->sip_payload->pl_len);
@@ -293,7 +290,7 @@ void callback(nua_event_t event, int status, char const* phrase, nua_t* nua,
         }
         su_root_break(impl->root);
     } else if (event == nua_i_error) {
-        SIP_LOG_WARNING("sip", "stack error (%d)", status);
+        SIP_LOG_WARNING("sip", "stack error (%d %s)", status, phrase ? phrase : "");
     } else if (event == nua_r_shutdown) {
         impl->shutdown_done = true;
         su_root_break(impl->root);

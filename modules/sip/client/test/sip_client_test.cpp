@@ -331,8 +331,41 @@ void test_log_has_every_call_message() {
     // Sofia's dump lacks the bodies we send; they are marked, and our SDP is
     // logged with the offer and the answer instead.
     CHECK(count(log, "-byte body sent, not in Sofia's dump]") == 2);
+    // nothing is done twice: Sofia sends the ACK and answers the BYE itself
+    for (auto at = log.find("stack error"); at != std::string::npos; at = log.find("stack error", at + 1))
+        std::printf("log: %s\n", log.substr(at, log.find('"', at) - at).c_str());
+    CHECK(count(log, "stack error") == 0);
+    CHECK(count(log, "SIP OUT text=ACK ") == 1);
     CHECK(count(log, "SIP OUT INVITE target=") == 1);
     CHECK(count(log, "sdp=v=0") == 2);
+}
+
+// A MESSAGE received is answered once, by Sofia.
+void test_received_message_is_answered_once() {
+    const auto [caller_port, callee_port] = ephemeral_ports();
+    const std::string target = "sip:bob@127.0.0.1:" + std::to_string(callee_port);
+    const auto previous = logging::get_level("sip");
+    logging::set_level("sip", logging::Level::Debug);
+    const std::string log = capture_stderr([&, caller_port = caller_port] {
+        std::thread callee_thread([&] {
+            sip::client::Config cfg;
+            cfg.from = "sip:bob@127.0.0.1";
+            cfg.local_url = target;
+            sip::client::SipClient callee(std::move(cfg));
+            callee.answer(std::chrono::seconds(2));  // no call comes
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        sip::client::Config cfg;
+        cfg.from = "sip:alice@127.0.0.1";
+        cfg.local_url = "sip:alice@127.0.0.1:" + std::to_string(caller_port);
+        sip::client::SipClient caller(std::move(cfg));
+        CHECK(caller.message(target, "hi"));
+        callee_thread.join();
+    });
+    logging::set_level("sip", previous);
+    CHECK(count(log, "SIP IN text=MESSAGE ") == 1);
+    CHECK(count(log, "SIP OUT text=SIP/2.0 200 ") == 1);
+    CHECK(count(log, "stack error") == 0);
 }
 
 void test_message_proxy_auth_and_from() {
@@ -426,6 +459,7 @@ int main() {
     test_log_shows_auth_exchange();
     test_log_hex_when_enabled();
     test_log_has_every_call_message();
+    test_received_message_is_answered_once();
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
     test_serve_survives_calls();

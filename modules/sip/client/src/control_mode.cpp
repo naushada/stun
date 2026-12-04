@@ -228,7 +228,7 @@ struct ControlSession {
             return;
         }
 
-        nua_ack(impl->call_handle, TAG_NULL());
+        // Sofia has already sent the ACK.
         if (call == Call::Ending) {  // answered as we cancelled
             send_bye(end_reason);
             return;
