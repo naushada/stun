@@ -61,7 +61,7 @@ Yocto release.
 
 ## 6. Open questions
 
-1. Target board and CPU (this selects the board support layer).
+1. *Decided:* Raspberry Pi 3B (section 8).
 2. Yocto release to pin.
 3. Sound hardware: on-board codec, USB headset, other.
 4. Display and the hardware for the wheel (section 7; not explored yet).
@@ -111,4 +111,19 @@ scrolls may not behave like a mouse on every display stack: test it on the one
 chosen.
 
 Choose the board first (question 1): it decides which options are practical.
+
+## 8. Target board: Raspberry Pi 3B
+
+Nothing below has been built or tried.
+
+- 64-bit quad-core Cortex-A53, 1 GB RAM.
+- Board support from the `meta-raspberrypi` layer; machine `raspberrypi3-64`
+  (proposed, so that 64-bit Java and JavaFX can be used).
+- **No microphone input:** the 3.5 mm jack is output only. A USB headset or USB
+  sound card is needed.
+- The GPIO header can take the wheel's rotary encoder and switch (section 7).
+- To check early: that Java 25 and JavaFX are available for the chosen release
+  and fit comfortably in 1 GB with the chosen display.
+- The build needs a Linux machine with plenty of disk space (often 100 GB or
+  more) and memory.
 
