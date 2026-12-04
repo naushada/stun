@@ -2,8 +2,9 @@
 
 Status: **the launcher (section 2), the messages (section 4) and the SIP
 client's control mode (section 6) are built. The Java UI (JavaFX, Java 25) is
-in [`ui`](ui) and tested on a virtual display only; it has not run with the real
-SIP client, on a real screen or with a real wheel.**
+in [`ui`](ui). The whole chain passes an end-to-end check in a container
+([`e2e/run.sh`](e2e/run.sh)): virtual display, local registrar, test tone. It
+has not run on a real screen, with a real wheel or with sound hardware.**
 
 ## 1. Goal (Decided)
 
