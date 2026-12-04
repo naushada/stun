@@ -12,6 +12,8 @@ A lightweight softphone with a Java user interface:
 - the peer list is filled by the softphone from an **HTTP query**;
 - Call rings the peer selected on the wheel.
 
+The first phase is **voice only**. Video is a later phase (section 8).
+
 ## 2. Processes (Decided)
 
 A small C program, the launcher, spawns the Java UI and the C++ SIP client and
@@ -97,3 +99,21 @@ without Java or a sound card. Start there, tests first.
 5. Java version and UI toolkit.
 6. Whether the softphone runs in a container (sound card and display must then
    be passed in) or directly on the device.
+
+## 8. Later phase: video
+
+*Decided:* no video for now; it comes after voice works on real hardware.
+Nothing below is built or designed in detail, and no video packages are added to
+the `Dockerfile` or the image until then.
+
+It would need:
+
+- camera capture and video display (for example V4L2 or GStreamer);
+- a video codec such as H.264 or VP8, preferably hardware-accelerated;
+- a second media stream in SDP, with its own RTP/RTCP ports;
+- video packetisation, keyframe recovery, bandwidth control and lip sync;
+- a video area in the Java UI; video frames must not go through the control
+  pipes.
+
+It also affects the choice of board (camera, display, hardware codec), so keep
+it in mind when answering the questions in [the Yocto spec](../yocto/SPEC.md).
