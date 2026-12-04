@@ -4,7 +4,7 @@ FROM eclipse-temurin:25-jdk
 
 ARG JAVAFX_VERSION=25
 RUN set -e; \
-    apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*; \
+    apt-get update && apt-get install -y --no-install-recommends curl xvfb xauth libgtk-3-0t64 libgl1 libxtst6 fonts-dejavu-core && rm -rf /var/lib/apt/lists/*; \
     case "$(dpkg --print-architecture)" in arm64) os=linux-aarch64 ;; amd64) os=linux ;; *) exit 1 ;; esac; \
     mkdir -p /opt/javafx; \
     for m in base graphics controls; do \

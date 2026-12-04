@@ -2,15 +2,16 @@
 
 Status: **the launcher (section 2), the messages (section 4) and the SIP
 client's control mode (section 6) are built. The Java UI (JavaFX, Java 25) is
-started in [`ui`](ui): event parsing and call state only, no window yet.** Items marked *Decided* are
-settled; *Proposed* ones are suggestions still to be agreed.
+in [`ui`](ui) and tested on a virtual display only; it has not run with the real
+SIP client, on a real screen or with a real wheel.**
 
 ## 1. Goal (Decided)
 
 A lightweight softphone with a Java user interface:
 
 - two buttons: **Call** and **Disconnect**;
-- a **wheel** to select the peer;
+- a **wheel** to select the peer, like the BlackBerry thumb wheel: roll to move
+  through the list, press to call the selected peer (pressing never hangs up);
 - the peer list is filled by the softphone from an **HTTP query**;
 - Call rings the peer selected on the wheel.
 

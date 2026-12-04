@@ -1,0 +1,101 @@
+package softphone;
+
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.scene.Scene;
+import javafx.stage.Stage;
+
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * The softphone window. Run under softphone-launcher: events arrive on stdin,
+ * commands leave on stdout. The peer list URL is the first argument, or
+ * SOFTPHONE_PEERS_URL.
+ */
+public final class SoftphoneApp extends Application {
+    private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration FIRST_RETRY = Duration.ofSeconds(5);
+    private static final Duration LONGEST_RETRY = Duration.ofSeconds(60);
+
+    private static URI peersUrl;
+    private ClientLink link;
+
+    public static void main(String[] args) {
+        String url = args.length > 0 ? args[0] : System.getenv("SOFTPHONE_PEERS_URL");
+        if (url == null || url.isBlank()) {
+            System.err.println("usage: softphone <peer list URL>   (or set SOFTPHONE_PEERS_URL)");
+            System.exit(2);
+        }
+        peersUrl = URI.create(url);
+        launch(args);
+    }
+
+    @Override
+    public void start(Stage stage) {
+        // stdout carries commands only: send anything else printed to stderr
+        var commands = new FileOutputStream(FileDescriptor.out);
+        System.setOut(System.err);
+
+        SoftphoneView[] view = new SoftphoneView[1];
+        link = new ClientLink(new FileInputStream(FileDescriptor.in), commands, new ClientLink.Listener() {
+            @Override
+            public void onEvent(Event event) {
+                Platform.runLater(() -> view[0].apply(event));
+            }
+
+            @Override
+            public void onClosed() {
+                Platform.runLater(() -> view[0].clientGone());
+            }
+        });
+        view[0] = new SoftphoneView(link::send);
+
+        Scene scene = new Scene(view[0], 480, 360);
+        scene.getStylesheets().add(SoftphoneApp.class.getResource("softphone.css").toExternalForm());
+        stage.setTitle("Softphone");
+        stage.setScene(scene);
+        stage.setMinWidth(320);
+        stage.setMinHeight(360);
+        stage.show();
+        view[0].wheel.requestFocus();
+
+        link.start();
+        Thread loader = new Thread(() -> loadPeers(view[0]), "peer-list");
+        loader.setDaemon(true);
+        loader.start();
+    }
+
+    @Override
+    public void stop() {
+        link.send("QUIT");  // the client hangs up and unregisters
+    }
+
+    // Until it works once; there is no periodic refresh yet.
+    private static void loadPeers(SoftphoneView view) {
+        Duration wait = FIRST_RETRY;
+        while (true) {
+            try {
+                List<Peer> peers = PeerList.fetch(peersUrl, FETCH_TIMEOUT);
+                Platform.runLater(() -> view.setPeers(peers));
+                return;
+            } catch (IOException | IllegalArgumentException e) {
+                System.err.println("softphone: " + e.getMessage());
+                Platform.runLater(() -> view.notice("Cannot load the peer list, retrying"));
+            } catch (InterruptedException e) {
+                return;
+            }
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                return;
+            }
+            wait = wait.multipliedBy(2).compareTo(LONGEST_RETRY) < 0 ? wait.multipliedBy(2) : LONGEST_RETRY;
+        }
+    }
+}
