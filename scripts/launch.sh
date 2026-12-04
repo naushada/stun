@@ -74,7 +74,7 @@ alice|bob|sip)
        STUN_LOG_BACKEND STUN_LOG_LEVEL
   rec="${REC_DIR:-$repo/run-log}"
   mkdir -p "$rec"
-  opts+=(--network host --name "sip-$target"
+  opts+=(-i --network host --name "sip-$target"
          -v "$repo/$config:/app/sip.lua:ro" -v "$rec:/rec")
   # Real microphone and speaker: pass the sound card in when the host has one.
   if [ -d "${SND_DEVICE:-/dev/snd}" ]; then

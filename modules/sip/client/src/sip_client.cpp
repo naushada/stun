@@ -1,4 +1,5 @@
 #include "sip_client.h"
+#include "sip_client_impl.h"
 
 #include "crypto.h"
 #include "local_addr.h"
@@ -38,9 +39,6 @@
 
 namespace sip::client {
 
-// "Not waiting for a response". Cannot be 0: that is nua_i_error.
-constexpr int kNoEvent = -1;
-
 namespace {
 
 // Replace the digest response (derived from the password) in the credential
@@ -69,6 +67,8 @@ std::string mask_digest(std::string message) {
     return message;
 }
 
+}  // namespace
+
 // One SIP message at debug level, as a single-line JSON record. With log_hex
 // the exact bytes follow, unmasked, for replay (xxd -r -p).
 void log_message(const char* direction, const std::string& message, bool log_hex) {
@@ -82,106 +82,8 @@ void log_message(const char* direction, const std::string& message, bool log_hex
                   framework::hex_encode(bytes).c_str());
 }
 
-}  // namespace
-
-// Reads the messages Sofia's transport dumps to a private temporary file: the
-// only view of what actually goes on the wire, including our own requests.
-struct WireTrace {
-    std::string path;  // empty = not tracing
-    bool log_hex = false;
-    std::streamoff consumed = 0;  // bytes of the file already logged
-
-    void open(bool hex) {
-        log_hex = hex;
-        char name[] = "/tmp/sip_trace_XXXXXX";  // created readable by us only
-        const int fd = ::mkstemp(name);
-        if (fd < 0) return;
-        ::close(fd);
-        path = name;
-    }
-
-    // Log every message dumped since the last call. Each is a line
-    // "sent|recv N bytes ...:", the message, then a "\v\n" separator. For a
-    // sent message Sofia writes only the headers, though N counts the body too,
-    // so the separator, not N, marks the end.
-    void drain() {
-        if (path.empty()) return;
-        std::ifstream in(path, std::ios::binary);
-        in.seekg(consumed);
-        const std::string data((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
-        if (data.empty()) return;
-        std::size_t pos = 0;
-        std::size_t done = 0;  // end of the last complete line or message
-        while (pos < data.size()) {
-            std::size_t eol = data.find('\n', pos);
-            if (eol == std::string::npos) break;
-            const std::string head = data.substr(pos, eol - pos);
-            pos = eol + 1;
-            const bool send = head.rfind("sent ", 0) == 0;
-            if (!send && head.rfind("recv ", 0) != 0) {
-                done = pos;
-                continue;
-            }
-            const std::size_t len = std::strtoul(head.c_str() + 5, nullptr, 10);
-            std::size_t end = pos + len;
-            if (end + 2 > data.size() || data.compare(end, 2, "\v\n") != 0)
-                end = data.find("\v\n", pos);
-            if (end == std::string::npos) break;  // still being written
-            std::string message = data.substr(pos, end - pos);
-            if (send && message.size() < len)
-                message += "[" + std::to_string(len - message.size()) +
-                           "-byte body sent, not in Sofia's dump]";
-            log_message(send ? "SIP OUT" : "SIP IN", message, log_hex);
-            pos = end + 2;
-            done = pos;
-        }
-        // Never empty the file: Sofia's stack thread appends to it while we
-        // read. A message still being written is picked up next time.
-        consumed += static_cast<std::streamoff>(done);
-    }
-
-    ~WireTrace() {
-        if (!path.empty()) ::unlink(path.c_str());
-    }
-};
-
-struct SipClientImpl {
-    WireTrace trace;
-    Config config;
-    su_home_t home[1];
-    url_t* url = nullptr;
-    su_root_t* root = nullptr;
-    nua_t* nua = nullptr;
-    nua_handle_t* handle = nullptr;
-    int expected_event = kNoEvent;
-    int status = 0;
-    bool done = false;
-    bool auth_attempted = false;  // one authenticated retry per request
-    bool shutdown_done = false;
-    std::string answer_sdp;  // SDP answer captured from the INVITE 200 OK
-
-    // UAS (incoming call) state.
-    bool incoming_invite = false;
-    bool incoming_bye = false;
-    bool incoming_cancel = false;
-    std::string incoming_offer;         // SDP offer from the incoming INVITE
-    nua_handle_t* incoming_handle = nullptr;
-
-    // Serve mode.
-    bool serve_mode = false;
-    std::unique_ptr<sip::media::MediaWorker> worker;
-    su_timer_t* register_timer = nullptr;  // periodic re-REGISTER
-};
 
 namespace {
-
-// The call's microphone and speaker: the specific setting, else audio_device.
-void set_audio(sip::media::MediaWorker& worker, const Config& config) {
-    worker.set_audio(config.mic_device.empty() ? config.audio_device : config.mic_device,
-                     config.speaker_device.empty() ? config.audio_device
-                                                   : config.speaker_device);
-}
 
 // Strip scheme, userinfo, and any ";params?query#fragment" from a SIP(S) URI,
 // leaving "host[:port]", then parse it into a host/port pair.
@@ -223,14 +125,11 @@ std::string make_local_url(const Config& config, const std::string& host) {
     return url;
 }
 
-std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
-                                               int rtp_socket);
-
 // Answer a 401/407 digest challenge. Returns true when the request is being
 // retried with credentials, false when the challenge is the final result (no
 // credentials, no realm, or the credentials were already rejected).
 bool answer_challenge(SipClientImpl* impl, int status, nua_handle_t* nh,
-                      sip_t const* sip_msg) {
+                      sip_t const* sip_msg, bool& attempted) {
     if (!nh || !sip_msg) return false;
     if (impl->config.username.empty() || impl->config.password.empty()) {
         SIP_LOG_WARNING("sip", "auth required (%d) but no username/password configured",
@@ -244,12 +143,12 @@ bool answer_challenge(SipClientImpl* impl, int status, nua_handle_t* nh,
     if (!realm) return false;
     const char* stale = msg_params_find(challenge->au_params, "stale=");
     const bool is_stale = stale && ::strcasecmp(stale, "true") == 0;
-    if (impl->auth_attempted && !is_stale) {
+    if (attempted && !is_stale) {
         SIP_LOG_WARNING("sip", "credentials rejected (%d) for user '%s'", status,
                         impl->config.username.c_str());
         return false;
     }
-    impl->auth_attempted = true;
+    attempted = true;
 
     // Sofia's format is scheme:"realm":user:password; realm keeps its quotes.
     const std::string credentials = std::string(challenge->au_scheme) + ":" + realm +
@@ -296,34 +195,6 @@ void answer_incoming_call(SipClientImpl* impl) {
                    answer_port);
 }
 
-// Send a REGISTER on `impl->handle` (which must already be created). The Expires
-// is derived from the refresh interval.
-void send_register(SipClientImpl* impl) {
-    if (!impl->handle) return;
-    impl->auth_attempted = false;
-    const char* from = impl->config.from.c_str();
-    const char* registrar = impl->config.registrar.c_str();
-    const long long expires_s =
-        std::max<long long>(1, impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
-    const std::string expires = std::to_string(expires_s);
-
-    // One short, filterable line; the message itself is logged from the wire
-    // trace.
-    SIP_LOG_DEBUG("sip", "SIP OUT REGISTER target=%s from=%s contact=%s expires=%s",
-                  registrar, from,
-                  impl->config.contact.empty() ? "(nua)" : impl->config.contact.c_str(),
-                  expires.c_str());
-
-    if (impl->config.contact.empty()) {
-        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
-    } else {
-        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
-                     SIPTAG_CONTACT_STR(impl->config.contact.c_str()),
-                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
-    }
-}
-
 // Periodic re-REGISTER callback (runs on the Sofia root thread).
 void re_register_cb(su_root_magic_t*, su_timer_t*, su_timer_arg_t* arg) {
     auto* impl = static_cast<SipClientImpl*>(arg);
@@ -332,7 +203,7 @@ void re_register_cb(su_root_magic_t*, su_timer_t*, su_timer_arg_t* arg) {
                    impl->config.register_refresh_ms);
 }
 
-void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
+void callback(nua_event_t event, int status, char const* phrase, nua_t* nua,
               nua_magic_t* magic, nua_handle_t* nh, nua_hmagic_t* /*hmagic*/,
               sip_t const* sip_msg, tagi_t /*tags*/[]) {
     auto* impl = static_cast<SipClientImpl*>(magic);
@@ -341,11 +212,19 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
     // flight); everything else carries a received request or response.
     impl->trace.drain();
 
+    // A call that is being cancelled must not be retried with credentials.
+    const bool call_event = impl->control && nh && nh == impl->call_handle;
+    const bool abandoned = call_event && impl->abandoning && event == nua_r_invite;
+
     // A challenge that we can answer is not a final result.
-    if ((status == 401 || status == 407) &&
+    if (!abandoned && (status == 401 || status == 407) &&
         (event == nua_r_register || event == nua_r_invite ||
          event == nua_r_message || event == nua_r_bye) &&
-        answer_challenge(impl, status, nh, sip_msg))
+        answer_challenge(impl, status, nh, sip_msg,
+                         call_event ? impl->call_auth_attempted : impl->auth_attempted))
+        return;
+
+    if (impl->control && control_event(impl, event, status, phrase, nh, sip_msg))
         return;
 
     // nua_authenticate itself failed: no retry will follow.
@@ -421,6 +300,43 @@ void callback(nua_event_t event, int status, char const* /*phrase*/, nua_t* nua,
     }
 }
 
+}  // namespace
+
+// The call's microphone and speaker: the specific setting, else audio_device.
+void set_audio(sip::media::MediaWorker& worker, const Config& config) {
+    worker.set_audio(config.mic_device.empty() ? config.audio_device : config.mic_device,
+                     config.speaker_device.empty() ? config.audio_device
+                                                   : config.speaker_device);
+}
+
+// Send a REGISTER on `impl->handle` (which must already be created). The Expires
+// is derived from the refresh interval.
+void send_register(SipClientImpl* impl) {
+    if (!impl->handle) return;
+    impl->auth_attempted = false;
+    const char* from = impl->config.from.c_str();
+    const char* registrar = impl->config.registrar.c_str();
+    const long long expires_s =
+        std::max<long long>(1, impl->config.register_refresh_ms / 1000);  // SIP Expires is seconds
+    const std::string expires = std::to_string(expires_s);
+
+    // One short, filterable line; the message itself is logged from the wire
+    // trace.
+    SIP_LOG_DEBUG("sip", "SIP OUT REGISTER target=%s from=%s contact=%s expires=%s",
+                  registrar, from,
+                  impl->config.contact.empty() ? "(nua)" : impl->config.contact.c_str(),
+                  expires.c_str());
+
+    if (impl->config.contact.empty()) {
+        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
+    } else {
+        nua_register(impl->handle, SIPTAG_FROM_STR(from), SIPTAG_TO_STR(registrar),
+                     SIPTAG_CONTACT_STR(impl->config.contact.c_str()),
+                     SIPTAG_EXPIRES_STR(expires.c_str()), TAG_NULL());
+    }
+}
+
 // Determine the address + port to advertise for `media` in SDP: the STUN-queried
 // reflexive address when enabled, otherwise the configured media_addr.
 std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
@@ -440,8 +356,6 @@ std::pair<std::string, int> advertise_endpoint(const Config& config, int local_p
     }
     return {addr, port};
 }
-
-}  // namespace
 
 SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
     impl_->config = std::move(config);

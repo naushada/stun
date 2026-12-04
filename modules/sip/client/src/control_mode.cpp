@@ -1,0 +1,341 @@
+// Control mode: the SIP client driven by line commands (softphone/SPEC.md).
+// Everything here runs on the thread that owns the Sofia root, which also reads
+// the commands, so there is no locking.
+
+#include "control_protocol.h"
+#include "sdp.h"
+#include "sip_client_impl.h"
+
+#include <sofia-sip/nua_tag.h>
+#include <sofia-sip/sip_status.h>
+#include <sofia-sip/sip_tag.h>
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+
+#include <cerrno>
+#include <chrono>
+
+namespace sip::client {
+
+namespace ctl = sip::control;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+// Longest wait for the peer to confirm a CANCEL or BYE. Short enough that QUIT
+// finishes inside the launcher's grace period.
+constexpr auto kHangupWait = std::chrono::seconds(2);
+constexpr int kStepMs = 50;  // how often deadlines are looked at
+
+}  // namespace
+
+struct ControlSession {
+    enum class Call { Idle, Calling, Connected, Ending };
+
+    SipClientImpl* impl = nullptr;
+    int in_fd = -1;
+    int out_fd = -1;
+    int stop_fd = -1;
+    int in_index = -1;  // su_root registrations
+    int stop_index = -1;
+    ctl::LineSplitter lines;
+    Call call = Call::Idle;
+    std::unique_ptr<sip::media::MediaWorker> media;
+    std::string offer;
+    std::string end_reason;  // reported when an Ending call is over
+    Clock::time_point end_deadline;
+    bool ringing = false;
+    bool registered = false;
+    bool quitting = false;
+    bool output_failed = false;
+
+    void emit(ctl::EventType type, const std::string& text = "", int code = 0) {
+        if (output_failed) return;
+        const std::string line = ctl::format_event({type, code, text});
+        // A line is under PIPE_BUF, so a pipe takes all of it or none.
+        if (::write(out_fd, line.data(), line.size()) !=
+            static_cast<ssize_t>(line.size())) {
+            SIP_LOG_ERROR("sip", "cannot write events: ending");
+            output_failed = true;
+            quit();
+        }
+    }
+
+    void error(const std::string& text) { emit(ctl::EventType::Error, text); }
+
+    void unwatch(int& index) {
+        if (index < 0) return;
+        su_root_deregister(impl->root, index);
+        index = -1;
+    }
+
+    // The call is over: release it and say why.
+    void finish_call(const std::string& reason) {
+        if (media) media->stop();
+        media.reset();
+        if (impl->call_handle) nua_handle_destroy(impl->call_handle);
+        impl->call_handle = nullptr;
+        impl->abandoning = false;
+        call = Call::Idle;
+        emit(ctl::EventType::Ended, reason);
+    }
+
+    // Wait for the peer to confirm, but not for ever.
+    void ending(const std::string& reason) {
+        call = Call::Ending;
+        end_reason = reason;
+        end_deadline = Clock::now() + kHangupWait;
+    }
+
+    void send_bye(const std::string& reason) {
+        if (media) media->stop();
+        ending(reason);
+        impl->call_auth_attempted = false;
+        nua_bye(impl->call_handle, TAG_NULL());
+    }
+
+    void hangup() {
+        if (call == Call::Calling) {
+            ending("cancelled");
+            impl->abandoning = true;
+            nua_cancel(impl->call_handle, TAG_NULL());
+        } else if (call == Call::Connected) {
+            send_bye("hung up");
+        }
+    }
+
+    void quit() {
+        if (quitting) return;
+        quitting = true;
+        unwatch(in_index);
+        unwatch(stop_index);
+        hangup();
+    }
+
+    void start_call(const std::string& to) {
+        if (call != Call::Idle) {
+            error("already in a call");
+            return;
+        }
+        media = std::make_unique<sip::media::MediaWorker>();
+        set_audio(*media, impl->config);
+        media->set_port_range({impl->config.rtp_port_min, impl->config.rtp_port_max});
+        if (media->valid() && media->set_media(0, "", 0))
+            impl->call_handle = nua_handle(impl->nua, nullptr, TAG_NULL());
+        if (!impl->call_handle) {
+            media.reset();
+            error("cannot set up the call");
+            return;
+        }
+        // The STUN query, when enabled, blocks here until it answers or times out.
+        const auto [addr, port] =
+            advertise_endpoint(impl->config, media->local_port(), media->rtp_socket());
+        offer = sip::sdp::build_offer(addr, port);
+
+        call = Call::Calling;
+        ringing = false;
+        impl->call_auth_attempted = false;
+        impl->abandoning = false;
+        SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s sdp=%s", to.c_str(), offer.c_str());
+        nua_invite(impl->call_handle, SIPTAG_FROM_STR(impl->config.from.c_str()),
+                   SIPTAG_TO_STR(to.c_str()), SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                   SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
+    }
+
+    void command(const ctl::Line& line) {
+        if (quitting) return;
+        if (line.too_long) {
+            error("line too long");
+            return;
+        }
+        const auto parsed = ctl::parse_command(line.text);
+        if (!parsed) {
+            error("unknown command");
+            return;
+        }
+        switch (parsed->type) {
+            case ctl::CommandType::Call: start_call(parsed->uri); break;
+            case ctl::CommandType::Hangup:
+                if (call == Call::Idle) error("no call");
+                else hangup();
+                break;
+            case ctl::CommandType::Quit: quit(); break;
+        }
+    }
+
+    void read_commands() {
+        char buf[1024];
+        const ssize_t n = ::read(in_fd, buf, sizeof(buf));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
+        if (n <= 0) {  // the UI is gone
+            quit();
+            return;
+        }
+        for (const auto& line : lines.feed({buf, static_cast<std::size_t>(n)}))
+            command(line);
+    }
+
+    void on_register(int status) {
+        if (status < 200) return;
+        if (status < 300) {
+            if (!registered) emit(ctl::EventType::Registered);
+            registered = true;
+        } else {
+            registered = false;
+            SIP_LOG_WARNING("sip", "registration failed (%d)", status);
+            emit(ctl::EventType::RegisterFailed, "", status);
+        }
+    }
+
+    void on_invite_response(int status, const char* phrase, sip_t const* sip_msg) {
+        if (status < 200) {
+            if ((status == 180 || status == 183) && !ringing && call == Call::Calling) {
+                ringing = true;
+                emit(ctl::EventType::Ringing);
+            }
+            return;
+        }
+        if (status >= 300) {
+            if (call == Call::Ending) {
+                finish_call(end_reason);
+            } else if (call == Call::Calling) {
+                finish_call(std::to_string(status) + " " + (phrase ? phrase : ""));
+            }
+            return;
+        }
+
+        nua_ack(impl->call_handle, TAG_NULL());
+        if (call == Call::Ending) {  // answered as we cancelled
+            send_bye(end_reason);
+            return;
+        }
+        if (call != Call::Calling) return;  // repeated 200, or a re-INVITE's
+
+        std::string answer, remote_addr;
+        int remote_port = 0;
+        if (sip_msg && sip_msg->sip_payload)
+            answer.assign(sip_msg->sip_payload->pl_data, sip_msg->sip_payload->pl_len);
+        if (!sip::sdp::parse_answer(answer, remote_addr, remote_port)) {
+            send_bye("no SDP answer");
+            return;
+        }
+        media->set_remote(remote_addr, remote_port);
+        media->start();
+        call = Call::Connected;
+        SIP_LOG_NOTICE("sip", "media negotiated: remote %s:%d", remote_addr.c_str(),
+                       remote_port);
+        emit(ctl::EventType::Connected);
+    }
+
+    // Deadlines, looked at between events.
+    bool done() {
+        if (call == Call::Ending && Clock::now() >= end_deadline) {
+            SIP_LOG_WARNING("sip", "no reply to hang-up: giving up");
+            finish_call(end_reason);
+        }
+        return quitting && call == Call::Idle;
+    }
+};
+
+namespace {
+
+int on_command_input(su_root_magic_t*, su_wait_t*, su_wakeup_arg_t* arg) {
+    reinterpret_cast<ControlSession*>(arg)->read_commands();
+    return 0;
+}
+
+int on_stop(su_root_magic_t*, su_wait_t*, su_wakeup_arg_t* arg) {
+    reinterpret_cast<ControlSession*>(arg)->quit();
+    return 0;
+}
+
+// Returns the registration index, or -1.
+int watch(su_root_t* root, int fd, su_wakeup_f callback, ControlSession* session) {
+    su_wait_t wait[1] = {SU_WAIT_INIT};
+    if (su_wait_create(wait, fd, SU_WAIT_IN | SU_WAIT_HUP) < 0) return -1;
+    return su_root_register(root, wait, callback,
+                            reinterpret_cast<su_wakeup_arg_t*>(session), 0);
+}
+
+}  // namespace
+
+bool control_event(SipClientImpl* impl, nua_event_t event, int status,
+                   char const* phrase, nua_handle_t* nh, sip_t const* sip_msg) {
+    ControlSession& session = *impl->control;
+    const bool current = nh && nh == impl->call_handle;
+
+    if (event == nua_r_register) {
+        session.on_register(status);
+    } else if (event == nua_i_invite) {
+        if (current) {  // re-INVITE within our call (session refresh)
+            nua_respond(nh, SIP_200_OK, SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                        SIPTAG_PAYLOAD_STR(session.offer.c_str()), TAG_NULL());
+        } else if (nh) {  // incoming calls are not supported yet
+            nua_respond(nh, SIP_486_BUSY_HERE, TAG_NULL());
+            nua_handle_destroy(nh);
+        }
+    } else if (event == nua_r_invite) {
+        if (current) session.on_invite_response(status, phrase, sip_msg);
+    } else if (event == nua_r_bye) {
+        if (current && status >= 200) session.finish_call(session.end_reason);
+    } else if (event == nua_i_bye) {
+        if (current) session.finish_call("peer hung up");
+    } else {
+        return false;  // shutdown, errors, MESSAGE: as in the other modes
+    }
+    return true;
+}
+
+bool SipClient::control(int in_fd, int out_fd, int stop_fd) {
+    if (!valid()) return false;
+    ::signal(SIGPIPE, SIG_IGN);
+
+    // A UI that stops reading must not stall signalling. Only for pipes: on a
+    // terminal the flag would be shared with stderr.
+    struct stat info {};
+    if (::fstat(out_fd, &info) == 0 && S_ISFIFO(info.st_mode))
+        ::fcntl(out_fd, F_SETFL, ::fcntl(out_fd, F_GETFL) | O_NONBLOCK);
+
+    ControlSession session;
+    session.impl = impl_.get();
+    session.in_fd = in_fd;
+    session.out_fd = out_fd;
+    session.stop_fd = stop_fd;
+    session.in_index = watch(impl_->root, in_fd, on_command_input, &session);
+    if (stop_fd >= 0)
+        session.stop_index = watch(impl_->root, stop_fd, on_stop, &session);
+    if (session.in_index < 0 || (stop_fd >= 0 && session.stop_index < 0)) {
+        SIP_LOG_ERROR("sip", "cannot watch the command input (it must be a pipe or terminal)");
+        session.unwatch(session.in_index);
+        session.unwatch(session.stop_index);
+        return false;
+    }
+
+    impl_->handle = nua_handle(impl_->nua, nullptr, TAG_NULL());
+    if (!impl_->handle) {
+        session.unwatch(session.in_index);
+        session.unwatch(session.stop_index);
+        return false;
+    }
+    impl_->control = &session;
+    send_register(impl_.get());
+
+    // Re-REGISTER at 80% of the lifetime.
+    const auto refresh = std::chrono::milliseconds(
+        std::max<long long>(1, static_cast<long long>(impl_->config.register_refresh_ms) * 4 / 5));
+    auto next_register = Clock::now() + refresh;
+    while (!session.done()) {
+        su_root_step(impl_->root, kStepMs);
+        if (!session.quitting && Clock::now() >= next_register) {
+            send_register(impl_.get());
+            next_register = Clock::now() + refresh;
+        }
+    }
+
+    impl_->control = nullptr;  // the destructor unregisters
+    return !session.output_failed;
+}
+
+}  // namespace sip::client

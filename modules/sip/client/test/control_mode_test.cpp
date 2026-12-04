@@ -1,0 +1,480 @@
+// Drives SipClient::control() through pipes, with a scripted SIP peer that acts
+// as both registrar and callee.
+#include "sdp.h"
+#include "sip_client.h"
+#include "udp_socket.h"
+
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std::chrono_literals;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        if (!(cond)) {                                                  \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                 \
+        }                                                               \
+    } while (0)
+
+#define CHECK_EQ(got, want)                                                  \
+    do {                                                                     \
+        const std::string g = (got), w = (want);                             \
+        if (g != w) {                                                        \
+            std::printf("FAIL %s:%d: got [%s], want [%s]\n", __FILE__,       \
+                        __LINE__, g.c_str(), w.c_str());                     \
+            ++failures;                                                      \
+        }                                                                    \
+    } while (0)
+
+uint16_t bound_port(framework::UdpSocket& s) {
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    s.local_address(reinterpret_cast<sockaddr*>(&addr), &len);
+    return ntohs(addr.sin_port);
+}
+
+std::string header(const std::string& msg, const std::string& name,
+                   const std::string& compact) {
+    std::istringstream in(msg);
+    std::string line;
+    while (std::getline(in, line) && line != "\r") {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string key = line.substr(0, colon);
+        while (!key.empty() && key.back() == ' ') key.pop_back();
+        if (key != name && key != compact) continue;
+        std::string value = line.substr(colon + 1);
+        while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+        if (!value.empty() && value.back() == '\r') value.pop_back();
+        return value;
+    }
+    return "";
+}
+
+struct Script {
+    std::string register_status = "200 OK";
+    bool silent_invite = false;  // never answer an INVITE
+    bool ring = true;
+    std::string invite_status = "200 OK";  // "" = keep ringing
+    bool challenge_invite = false;         // 407 once
+};
+
+class Peer {
+public:
+    explicit Peer(Script script = {}) : script_(std::move(script)), sock_(AF_INET), rtp_(AF_INET) {
+        sock_.bind(0);
+        rtp_.bind(0);
+        port_ = bound_port(sock_);
+        timeval tv{0, 50000};
+        ::setsockopt(sock_.fd(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        thread_ = std::thread([this] { run(); });
+    }
+    ~Peer() {
+        stop_ = true;
+        thread_.join();
+    }
+    std::string uri(const std::string& user) const {
+        return "sip:" + user + "@127.0.0.1:" + std::to_string(port_);
+    }
+    // Requests received with this method (responses count as "SIP/2.0").
+    int seen(const std::string& method) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int n = 0;
+        for (const auto& m : log_) n += m.rfind(method + " ", 0) == 0;
+        return n;
+    }
+    bool wait_seen(const std::string& what, std::chrono::milliseconds limit = 3s) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (const auto& m : log_)
+                    if (m.rfind(what, 0) == 0) return true;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        return false;
+    }
+    // End the established call from our side.
+    void send_bye() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        send_request("BYE", header(invite_, "To", "t") + ";tag=peer",
+                     header(invite_, "From", "f"), header(invite_, "Call-ID", "i"));
+    }
+    // Call the client.
+    void send_invite(const std::string& client_uri) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        target_ = client_uri;
+        send_request("INVITE", "<sip:carol@127.0.0.1>;tag=c1", "<" + client_uri + ">",
+                     "incoming-1");
+    }
+
+private:
+    void send_request(const std::string& method, const std::string& from,
+                      const std::string& to, const std::string& call_id) {
+        std::string target = target_;
+        if (method == "BYE") {
+            const std::string contact = header(invite_, "Contact", "m");
+            const auto open = contact.find('<');
+            target = open == std::string::npos
+                         ? contact
+                         : contact.substr(open + 1, contact.find('>') - open - 1);
+        }
+        const std::string msg =
+            method + " " + target + " SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:" +
+            std::to_string(port_) + ";branch=z9hG4bK-" + method + call_id.substr(0, 6) +
+            "\r\nMax-Forwards: 70\r\nFrom: " + from + "\r\nTo: " + to +
+            "\r\nCall-ID: " + call_id + "\r\nCSeq: 7 " + method + "\r\nContact: <" +
+            uri("peer") + ">\r\nContent-Length: 0\r\n\r\n";
+        send(msg, client_);
+    }
+    void send(const std::string& msg, sockaddr_in to) {
+        sock_.send_to(reinterpret_cast<sockaddr*>(&to), sizeof(to), msg.data(), msg.size());
+    }
+    void reply(const std::string& req, const std::string& status,
+               const std::string& extra = "", const std::string& body = "") {
+        std::string to = header(req, "To", "t");
+        if (to.find(";tag=") == std::string::npos) to += ";tag=peer";
+        send("SIP/2.0 " + status + "\r\nVia: " + header(req, "Via", "v") + "\r\nFrom: " +
+                 header(req, "From", "f") + "\r\nTo: " + to + "\r\nCall-ID: " +
+                 header(req, "Call-ID", "i") + "\r\nCSeq: " + header(req, "CSeq", "") +
+                 "\r\nContact: <" + uri("peer") + ">\r\n" + extra +
+                 (body.empty() ? "" : "Content-Type: application/sdp\r\n") +
+                 "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body,
+             client_);
+    }
+    void run() {
+        char buf[8192];
+        while (!stop_) {
+            sockaddr_in from{};
+            socklen_t len = sizeof(from);
+            const ssize_t n = sock_.receive_from(reinterpret_cast<sockaddr*>(&from), &len,
+                                                 buf, sizeof(buf));
+            if (n <= 0) continue;
+            const std::string msg(buf, static_cast<std::size_t>(n));
+            const std::string method = msg.substr(0, msg.find(' '));
+            std::lock_guard<std::mutex> lock(mutex_);
+            client_ = from;
+            log_.push_back(msg);
+            if (method == "REGISTER") {
+                reply(msg, script_.register_status);
+            } else if (method == "INVITE") {
+                invite_ = msg;
+                if (script_.silent_invite) continue;
+                if (script_.challenge_invite &&
+                    header(msg, "Proxy-Authorization", "").empty()) {
+                    reply(msg, "407 Proxy Authentication Required",
+                          "Proxy-Authenticate: Digest realm=\"t\", nonce=\"n1\"\r\n");
+                    continue;
+                }
+                if (script_.ring) reply(msg, "180 Ringing");
+                if (script_.invite_status == "200 OK")
+                    reply(msg, "200 OK", "",
+                          sip::sdp::build_offer("127.0.0.1", bound_port(rtp_)));
+                else if (!script_.invite_status.empty())
+                    reply(msg, script_.invite_status);
+            } else if (method == "BYE") {
+                reply(msg, "200 OK");
+            } else if (method == "CANCEL") {
+                reply(msg, "200 OK");
+                reply(invite_, "487 Request Terminated");
+            }
+        }
+    }
+
+    Script script_;
+    framework::UdpSocket sock_;
+    framework::UdpSocket rtp_;
+    uint16_t port_ = 0;
+    std::atomic<bool> stop_{false};
+    std::mutex mutex_;
+    std::vector<std::string> log_;
+    std::string invite_;
+    std::string target_;
+    sockaddr_in client_{};
+    std::thread thread_;
+};
+
+// The client in control mode on its own thread, driven through pipes.
+class Client {
+public:
+    Client(const Peer& peer, const std::string& password = "") {
+        framework::UdpSocket probe(AF_INET);
+        probe.bind(0);
+        const uint16_t port = bound_port(probe);
+        probe = framework::UdpSocket(AF_INET);
+        url_ = "sip:alice@127.0.0.1:" + std::to_string(port);
+
+        sip::client::Config config;
+        config.from = "sip:alice@127.0.0.1";
+        config.registrar = peer.uri("alice");
+        config.local_url = url_;
+        config.audio_device = "null";
+        if (!password.empty()) {
+            config.username = "alice";
+            config.password = password;
+        }
+        CHECK(::pipe(in_) == 0 && ::pipe(out_) == 0 && ::pipe(stop_) == 0);
+        thread_ = std::thread([this, config] {
+            sip::client::SipClient client(config);
+            result_ = client.control(in_[0], out_[1], stop_[0]);
+            returned_ = true;
+        });
+    }
+    ~Client() {
+        close_input();
+        thread_.join();
+        for (int fd : {in_[0], out_[0], out_[1], stop_[0], stop_[1]})
+            if (fd >= 0) ::close(fd);
+    }
+    const std::string& url() const { return url_; }
+    void send(const std::string& line) { write_raw(line + "\n"); }
+    void write_raw(const std::string& data) {
+        CHECK(::write(in_[1], data.data(), data.size()) ==
+              static_cast<ssize_t>(data.size()));
+    }
+    void close_input() {
+        if (in_[1] >= 0) ::close(in_[1]);
+        in_[1] = -1;
+    }
+    void stop_signal() { CHECK(::write(stop_[1], "x", 1) == 1); }
+    void stop_reading() {
+        ::close(out_[0]);
+        out_[0] = -1;
+    }
+    // The next event line, or "(none)" after `limit`.
+    std::string event(std::chrono::milliseconds limit = 4s) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        for (;;) {
+            const auto nl = pending_.find('\n');
+            if (nl != std::string::npos) {
+                const std::string line = pending_.substr(0, nl);
+                pending_.erase(0, nl + 1);
+                return line;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            pollfd p{out_[0], POLLIN, 0};
+            if (left.count() <= 0 || ::poll(&p, 1, static_cast<int>(left.count())) <= 0)
+                return "(none)";
+            char buf[1024];
+            const ssize_t n = ::read(out_[0], buf, sizeof(buf));
+            if (n <= 0) return "(closed)";
+            pending_.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+    // True once control() has returned.
+    bool finished(std::chrono::milliseconds limit = 5s) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        while (!returned_ && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(20ms);
+        return returned_;
+    }
+    bool result() const { return result_; }
+
+private:
+    int in_[2] = {-1, -1};
+    int out_[2] = {-1, -1};
+    int stop_[2] = {-1, -1};
+    std::string url_;
+    std::string pending_;
+    std::atomic<bool> returned_{false};
+    std::atomic<bool> result_{false};
+    std::thread thread_;
+};
+
+void connect(Client& client, Peer& peer) {
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "CONNECTED");
+    CHECK(peer.wait_seen("ACK "));
+}
+
+void test_register_and_quit() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("QUIT");
+    CHECK(client.finished());
+    CHECK(client.result());
+}
+
+void test_register_failed() {
+    Script script;
+    script.register_status = "403 Forbidden";
+    Peer peer(script);
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTER_FAILED 403");
+    client.send("QUIT");
+    CHECK(client.finished());
+}
+
+void test_call_hangup_and_call_again() {
+    Peer peer;
+    Client client(peer);
+    connect(client, peer);
+    CHECK_EQ(client.event(300ms), "(none)");  // stays up until told otherwise
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+    CHECK(peer.seen("BYE") == 1);
+
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "CONNECTED");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+    CHECK(peer.seen("BYE") == 2);
+}
+
+void test_cancel_while_ringing() {
+    Script script;
+    script.invite_status = "";
+    Peer peer(script);
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED cancelled");
+    CHECK(peer.seen("CANCEL") == 1);
+}
+
+void test_cancel_silent_peer() {
+    Script script;
+    script.silent_invite = true;
+    Peer peer(script);
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK(peer.wait_seen("INVITE "));
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED cancelled");
+    client.send("QUIT");
+    CHECK(client.finished());
+}
+
+void test_peer_hangs_up() {
+    Peer peer;
+    Client client(peer);
+    connect(client, peer);
+    peer.send_bye();
+    CHECK_EQ(client.event(), "ENDED peer hung up");
+    CHECK(peer.wait_seen("SIP/2.0 200"));
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ERROR no call");
+}
+
+void test_call_refused() {
+    Script script;
+    script.invite_status = "486 Busy Here";
+    Peer peer(script);
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "ENDED 486 Busy Here");
+}
+
+void test_challenged_call() {
+    Script script;
+    script.challenge_invite = true;
+    Peer peer(script);
+    Client client(peer, "secret");
+    connect(client, peer);
+    CHECK(peer.seen("INVITE") == 2);
+}
+
+void test_bad_commands() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ERROR no call");
+    client.send("DANCE");
+    CHECK_EQ(client.event(), "ERROR unknown command");
+    client.send(std::string(2000, 'x'));
+    CHECK_EQ(client.event(), "ERROR line too long");
+    // a command split across writes, then a second CALL while one is up
+    client.write_raw("CAL");
+    std::this_thread::sleep_for(100ms);
+    client.write_raw("L " + peer.uri("bob") + "\n");
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "CONNECTED");
+    client.send("CALL " + peer.uri("carol"));
+    CHECK_EQ(client.event(), "ERROR already in a call");
+    CHECK(peer.seen("INVITE") == 1);
+}
+
+void test_incoming_call_is_refused() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url());
+    CHECK(peer.wait_seen("SIP/2.0 486"));
+    CHECK_EQ(client.event(300ms), "(none)");
+}
+
+// The three ways to leave a call that is up.
+void test_quit_during_call(const std::string& how) {
+    Peer peer;
+    Client client(peer);
+    connect(client, peer);
+    if (how == "quit") client.send("QUIT");
+    if (how == "eof") client.close_input();
+    if (how == "signal") client.stop_signal();
+    CHECK(client.finished());
+    CHECK(client.result());
+    CHECK(peer.seen("BYE") == 1);
+}
+
+// Nobody reads the events: do not stay in a call nobody can end.
+void test_reader_gone() {
+    Peer peer;
+    Client client(peer);
+    connect(client, peer);
+    client.stop_reading();
+    client.send("DANCE");  // forces a write
+    CHECK(client.finished());
+    CHECK(!client.result());
+    CHECK(peer.seen("BYE") == 1);
+}
+
+}  // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep failures if a test hangs
+    test_register_and_quit();
+    test_register_failed();
+    test_call_hangup_and_call_again();
+    test_cancel_while_ringing();
+    test_cancel_silent_peer();
+    test_peer_hangs_up();
+    test_call_refused();
+    test_challenged_call();
+    test_bad_commands();
+    test_incoming_call_is_refused();
+    test_quit_during_call("quit");
+    test_quit_during_call("eof");
+    test_quit_during_call("signal");
+    test_reader_gone();
+    if (failures == 0) std::printf("control mode: all tests passed\n");
+    return failures == 0 ? 0 : 1;
+}

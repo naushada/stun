@@ -4,7 +4,10 @@
 
 #include "log.h"
 
+#include <fcntl.h>
 #include <getopt.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <iostream>
@@ -20,10 +23,34 @@ const char* kUsage =
     "\n"
     "options:\n"
     "  -c, --config <path>   Lua config file (default: sip.lua; '-' = stdin)\n"
-    "  -a, --action <act>    register|message|call|answer|serve (default: serve)\n"
+    "  -a, --action <act>    register|message|call|answer|serve|control (default: serve)\n"
+    "                        control: commands on stdin, events on stdout\n"
     "  -t, --to <uri>        destination for call/message\n"
     "  -b, --body <text>     message body\n"
     "  -h, --help            show this help\n";
+
+// SIGINT/SIGTERM become a byte on a pipe that control mode watches.
+int g_stop_write = -1;
+
+void on_stop_signal(int) {
+    const char byte = 1;
+    if (::write(g_stop_write, &byte, 1) < 0) {
+        // nothing useful to do in a signal handler
+    }
+}
+
+int run_control(sip::client::SipClient& client, int events_fd) {
+    int stop[2];
+    if (::pipe(stop) != 0) return 1;
+    ::fcntl(stop[1], F_SETFL, O_NONBLOCK);
+    g_stop_write = stop[1];
+    struct sigaction action {};
+    action.sa_handler = on_stop_signal;
+    ::sigemptyset(&action.sa_mask);
+    ::sigaction(SIGINT, &action, nullptr);
+    ::sigaction(SIGTERM, &action, nullptr);
+    return client.control(STDIN_FILENO, events_fd, stop[0]) ? 0 : 1;
+}
 
 std::string read_stdin() {
     return std::string(std::istreambuf_iterator<char>(std::cin),
@@ -62,6 +89,18 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s", kUsage);
                 return 1;
         }
+    }
+
+    // Only events may reach stdout in control mode: keep it on a private
+    // descriptor and send whatever else is printed (libraries) to stderr.
+    int events_fd = -1;
+    if (action == "control") {
+        if (config_path == "-") {
+            SIP_LOG_ERROR("sip", "control reads commands from stdin: use a config file");
+            return 1;
+        }
+        events_fd = ::fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
+        if (events_fd < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 1;
     }
 
     framework::LuaConfig cfg;
@@ -113,6 +152,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (action == "control") {
+        return run_control(client, events_fd);
+    }
     if (action == "serve") {
         return client.serve() ? 0 : 1;
     }

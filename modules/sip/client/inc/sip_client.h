@@ -65,6 +65,13 @@ public:
     // process is stopped. Returns false if setup fails.
     bool serve();
 
+    // Control mode (softphone/SPEC.md): REGISTER, then take commands from
+    // `in_fd` and report events on `out_fd`, one line each. Ends on QUIT, end of
+    // file on `in_fd`, or `stop_fd` becoming readable (-1 = none), hanging up
+    // any call first. Incoming calls are refused. Returns false if setup fails
+    // or an event cannot be written. Ignores SIGPIPE for the whole process.
+    bool control(int in_fd, int out_fd, int stop_fd = -1);
+
 private:
     bool invite(const std::string& to, const std::string& offer);
     bool bye();

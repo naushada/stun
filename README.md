@@ -197,7 +197,13 @@ can edit `registrar`/`from` live without rebuilding the image. It connects to th
 
 # Place a call (INVITE/ACK/BYE with media)
 ./scripts/run.sh sip -c sip.lua -a call -t sip:bob@example.com
+
+# Stay registered and type commands: CALL sip:bob@host:5080, HANGUP, QUIT
+./scripts/launch.sh alice -a control
 ```
+
+Control mode is what the softphone uses; its commands and events are described in
+[softphone/SPEC.md](softphone/SPEC.md).
 
 See [modules/sip/SPEC.md](modules/sip/SPEC.md) for the full config and action set.
 

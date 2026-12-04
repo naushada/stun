@@ -1,7 +1,7 @@
 # Softphone specification
 
-Status: **mostly design; the launcher (section 2) and the message parsing
-(section 4) are built.** Items marked *Decided* are
+Status: **the launcher (section 2), the messages (section 4) and the SIP
+client's control mode (section 6) are built; the Java UI is not.** Items marked *Decided* are
 settled; *Proposed* ones are suggestions still to be agreed.
 
 ## 1. Goal (Decided)
@@ -25,8 +25,11 @@ sets up the pipes between them. It is built as
 softphone-launcher [-g <grace-ms>] <ui command...> -- <client command...>
 ```
 
-The SIP client has no control mode yet (section 6), so the two cannot be used
-together so far.
+The client side is `sip-client -a control` (section 6):
+
+```sh
+softphone-launcher <ui command...> -- sip-client -c sip.lua -a control
+```
 
 ```text
               launcher (C)
@@ -55,8 +58,8 @@ together so far.
 ## 4. Messages (Decided)
 
 Parsing and formatting are implemented in
-[`modules/sip/control`](../modules/sip/control/inc/control_protocol.h); nothing
-uses it yet.
+[`modules/sip/control`](../modules/sip/control/inc/control_protocol.h) and used
+by the SIP client's control mode.
 
 UTF-8, one message per line, words separated by one space.
 
@@ -97,18 +100,29 @@ UTF-8, one message per line, words separated by one space.
 - The SIP client must also hang up on `SIGTERM` and `SIGINT`: Ctrl-C in a
   terminal reaches it directly.
 
-## 6. What the SIP client needs first
+## 6. The SIP client
+
+`sip-client -a control` stays registered, takes the commands of section 4 on
+stdin and writes events to stdout. Anything else the program or its libraries
+print goes to stderr.
+
+- `QUIT`, end of file, `SIGTERM` and `SIGINT` hang up, unregister and exit.
+- It also exits if events cannot be written (nobody is reading).
+- `HANGUP` works while calling, ringing or connected. If the peer does not
+  confirm within 2 s, the call is dropped anyway.
+- `REGISTERED` is reported once, not on every refresh.
+- A second `CALL` during a call gets `ERROR already in a call`.
+- Incoming calls are refused with `486 Busy Here`.
+- `CALL` is attempted even if registration failed.
+
+Still missing:
 
 | Needed | Today |
 |---|---|
-| Control mode: stay registered and take commands from stdin | Peer is fixed on the command line, one call per run |
-| Hang up at any moment | The caller hangs up only when its timer ends or the peer does |
-| Report call state as events | State appears only in the log |
+| Retry after a failed registration | Next attempt at the normal refresh, about 48 minutes by default |
+| Commands handled during the STUN query | They wait until it answers or times out |
 | Real microphone and speaker | Opens ALSA; never tried on real hardware (see [configuration](../docs/configuration.md#real-audio-in-production)) |
 | Echo cancellation, or require a headset | None |
-
-The control mode and hang-up can be tested by feeding commands through a pipe,
-without Java or a sound card. Start there, tests first.
 
 ## 7. Open questions
 
