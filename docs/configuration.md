@@ -122,7 +122,9 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `local_url` | string | `""` | Bind URL, e.g. `sip:0.0.0.0:5090;transport=udp`. If set, the two keys below are ignored |
 | `local_interface` | string | `""` | Bind to this interface's IPv4 address; empty = the address that routes to `registrar` |
 | `local_port` | number | `5090` | SIP port when `local_url` is empty |
-| `register_refresh_ms` | number | `3600000` | `serve`: requested lifetime (sent in seconds); re-registers at 80% of it |
+| `register_refresh_ms` | number | `3600000` | `serve`, `control`: requested lifetime (sent in seconds); re-registers at 80% of it |
+| `register_retry_ms` | number | `5000` | `control`: first wait after a failed REGISTER, then doubled |
+| `register_retry_max_ms` | number | `300000` | `control`: longest wait; used at once after 401, 403 or 407 |
 
 ### Media
 

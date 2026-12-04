@@ -50,6 +50,9 @@ struct ControlSession {
     bool registered = false;
     bool quitting = false;
     bool output_failed = false;
+    std::chrono::milliseconds refresh{0};
+    std::chrono::milliseconds retry_delay{0};  // 0 = the last REGISTER worked
+    Clock::time_point next_register;
 
     void emit(ctl::EventType type, const std::string& text = "", int code = 0) {
         if (output_failed) return;
@@ -182,11 +185,30 @@ struct ControlSession {
         if (status < 300) {
             if (!registered) emit(ctl::EventType::Registered);
             registered = true;
+            retry_delay = std::chrono::milliseconds(0);
+            next_register = Clock::now() + refresh;
         } else {
             registered = false;
             SIP_LOG_WARNING("sip", "registration failed (%d)", status);
+            retry_later(status);
             emit(ctl::EventType::RegisterFailed, "", status);
         }
+    }
+
+    // Back off after a failure. Refused credentials wait the longest at once:
+    // hammering a server with a wrong password can get the address banned.
+    void retry_later(int status) {
+        const auto longest = std::chrono::milliseconds(
+            std::max(1, impl->config.register_retry_max_ms));
+        const auto first = std::chrono::milliseconds(
+            std::max(1, impl->config.register_retry_ms));
+        const bool refused = status == 401 || status == 403 || status == 407;
+        if (refused) retry_delay = longest;
+        else if (retry_delay.count() == 0) retry_delay = std::min(first, longest);
+        else retry_delay = std::min(retry_delay * 2, longest);
+        next_register = Clock::now() + retry_delay;
+        SIP_LOG_NOTICE("sip", "retrying registration in %lld ms",
+                       static_cast<long long>(retry_delay.count()));
     }
 
     void on_invite_response(int status, const char* phrase, sip_t const* sip_msg) {
@@ -319,18 +341,19 @@ bool SipClient::control(int in_fd, int out_fd, int stop_fd) {
         session.unwatch(session.stop_index);
         return false;
     }
+    // Re-REGISTER at 80% of the lifetime; sooner after a failure.
+    session.refresh = std::chrono::milliseconds(
+        std::max<long long>(1, static_cast<long long>(impl_->config.register_refresh_ms) * 4 / 5));
+    session.next_register = Clock::now() + session.refresh;
     impl_->control = &session;
     send_register(impl_.get());
 
-    // Re-REGISTER at 80% of the lifetime.
-    const auto refresh = std::chrono::milliseconds(
-        std::max<long long>(1, static_cast<long long>(impl_->config.register_refresh_ms) * 4 / 5));
-    auto next_register = Clock::now() + refresh;
     while (!session.done()) {
         su_root_step(impl_->root, kStepMs);
-        if (!session.quitting && Clock::now() >= next_register) {
+        if (!session.quitting && Clock::now() >= session.next_register) {
+            // Until the answer arrives and says otherwise.
+            session.next_register = Clock::now() + session.refresh;
             send_register(impl_.get());
-            next_register = Clock::now() + refresh;
         }
     }
 

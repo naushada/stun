@@ -133,6 +133,11 @@ int main(int argc, char** argv) {
     config.register_refresh_ms =
         static_cast<int>(cfg.integer("register_refresh_ms").value_or(3600000));
 
+    config.register_retry_ms =
+        static_cast<int>(cfg.integer("register_retry_ms").value_or(5000));
+    config.register_retry_max_ms =
+        static_cast<int>(cfg.integer("register_retry_max_ms").value_or(300000));
+
     config.log_hex = cfg.boolean("log_hex").value_or(false);
 
     // Per-module log levels, e.g. log_level = { sip = "debug" }. "debug" on

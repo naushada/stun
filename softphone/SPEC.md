@@ -111,6 +111,11 @@ print goes to stderr.
 - `HANGUP` works while calling, ringing or connected. If the peer does not
   confirm within 2 s, the call is dropped anyway.
 - `REGISTERED` is reported once, not on every refresh.
+- A failed registration is retried after 5 s, doubling up to 5 minutes.
+  `401`, `403` and `407` wait 5 minutes at once, so that a wrong password does
+  not get the address banned. `REGISTER_FAILED` is reported for every attempt.
+  Set `register_retry_ms` and `register_retry_max_ms` in the Lua config to
+  change the waits.
 - A second `CALL` during a call gets `ERROR already in a call`.
 - Incoming calls are refused with `486 Busy Here`.
 - `CALL` is attempted even if registration failed.
@@ -119,7 +124,6 @@ Still missing:
 
 | Needed | Today |
 |---|---|
-| Retry after a failed registration | Next attempt at the normal refresh, about 48 minutes by default |
 | Commands handled during the STUN query | They wait until it answers or times out |
 | Real microphone and speaker | Opens ALSA; never tried on real hardware (see [configuration](../docs/configuration.md#real-audio-in-production)) |
 | Echo cancellation, or require a headset | None |

@@ -70,6 +70,7 @@ std::string header(const std::string& msg, const std::string& name,
 
 struct Script {
     std::string register_status = "200 OK";
+    int register_failures = -1;  // after this many, answer 200 OK; -1 = never
     bool silent_invite = false;  // never answer an INVITE
     bool ring = true;
     std::string invite_status = "200 OK";  // "" = keep ringing
@@ -174,7 +175,9 @@ private:
             client_ = from;
             log_.push_back(msg);
             if (method == "REGISTER") {
-                reply(msg, script_.register_status);
+                const bool recovered = script_.register_failures == 0;
+                if (script_.register_failures > 0) --script_.register_failures;
+                reply(msg, recovered ? "200 OK" : script_.register_status);
             } else if (method == "INVITE") {
                 invite_ = msg;
                 if (script_.silent_invite) continue;
@@ -215,7 +218,9 @@ private:
 // The client in control mode on its own thread, driven through pipes.
 class Client {
 public:
-    Client(const Peer& peer, const std::string& password = "") {
+    Client(const Peer& peer, const std::string& password = "",
+           std::chrono::milliseconds retry = 5s,
+           std::chrono::milliseconds retry_max = 300s) {
         framework::UdpSocket probe(AF_INET);
         probe.bind(0);
         const uint16_t port = bound_port(probe);
@@ -227,6 +232,8 @@ public:
         config.registrar = peer.uri("alice");
         config.local_url = url_;
         config.audio_device = "null";
+        config.register_retry_ms = static_cast<int>(retry.count());
+        config.register_retry_max_ms = static_cast<int>(retry_max.count());
         if (!password.empty()) {
             config.username = "alice";
             config.password = password;
@@ -325,6 +332,53 @@ void test_register_failed() {
     CHECK_EQ(client.event(), "REGISTER_FAILED 403");
     client.send("QUIT");
     CHECK(client.finished());
+}
+
+// A failed registration is retried, waiting twice as long each time.
+void test_register_retried() {
+    Script script;
+    script.register_status = "500 Server Error";
+    script.register_failures = 3;
+    Peer peer(script);
+    Client client(peer, "", 300ms, 10s);
+    CHECK_EQ(client.event(), "REGISTER_FAILED 500");
+    const auto first = std::chrono::steady_clock::now();
+    CHECK_EQ(client.event(), "REGISTER_FAILED 500");
+    const auto second = std::chrono::steady_clock::now();
+    CHECK_EQ(client.event(), "REGISTER_FAILED 500");
+    const auto third = std::chrono::steady_clock::now();
+    CHECK_EQ(client.event(), "REGISTERED");
+    const auto fourth = std::chrono::steady_clock::now();
+    CHECK(second - first >= 250ms);  // 300
+    CHECK(third - second >= 550ms);  // 600
+    CHECK(fourth - third >= 1100ms);  // 1200
+    CHECK_EQ(client.event(500ms), "(none)");
+    CHECK(peer.seen("REGISTER") == 4);
+}
+
+void test_register_retry_is_capped() {
+    Script script;
+    script.register_status = "500 Server Error";
+    Peer peer(script);
+    Client client(peer, "", 100ms, 200ms);
+    std::this_thread::sleep_for(1500ms);
+    // 0, 100, 300, 500 ... 1500: uncapped doubling would give only 4
+    CHECK(peer.seen("REGISTER") >= 6);
+    CHECK(peer.seen("REGISTER") <= 10);
+}
+
+// Refused credentials or account: retrying fast could get the address banned.
+void test_register_refused_waits_longest() {
+    Script script;
+    script.register_status = "403 Forbidden";
+    Peer peer(script);
+    Client client(peer, "", 100ms, 2s);
+    CHECK_EQ(client.event(), "REGISTER_FAILED 403");
+    CHECK_EQ(client.event(1500ms), "(none)");
+    CHECK(peer.seen("REGISTER") == 1);
+    CHECK_EQ(client.event(), "REGISTER_FAILED 403");
+    client.send("QUIT");
+    CHECK(client.finished(1s));  // not held up by the pending retry
 }
 
 void test_call_hangup_and_call_again() {
@@ -463,6 +517,9 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // keep failures if a test hangs
     test_register_and_quit();
     test_register_failed();
+    test_register_retried();
+    test_register_retry_is_capped();
+    test_register_refused_waits_longest();
     test_call_hangup_and_call_again();
     test_cancel_while_ringing();
     test_cancel_silent_peer();
