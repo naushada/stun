@@ -64,6 +64,51 @@ Yocto release.
 1. Target board and CPU (this selects the board support layer).
 2. Yocto release to pin.
 3. Sound hardware: on-board codec, USB headset, other.
-4. Display and the control that drives the wheel.
-5. Which Java runtime and UI toolkit, given the board's memory and storage.
+4. Display and the hardware for the wheel (section 7; not explored yet).
+5. Java 25 and JavaFX are decided (see [the softphone spec](../softphone/SPEC.md)).
+   Which layer provides them, and whether they fit the board's memory and
+   storage, is open.
 6. How devices are updated in the field.
+
+## 7. Wheel hardware
+
+Status: **not explored; nothing here has been tried on hardware.** The wheel
+works like a BlackBerry thumb wheel: roll to move through the peers, press to
+call.
+
+### What the UI accepts
+
+| Wheel action | Input |
+|---|---|
+| Roll one notch | One scroll-wheel step, or the Up/Down arrow key |
+| Press | Middle mouse button, or the Enter key |
+
+### Options
+
+| Hardware | Effort | Notes |
+|---|---|---|
+| USB knob or macro pad | Lowest | Good for a first trial. It must be able to send Up, Down and Enter, or scroll and middle button. Many default to volume control, which the UI ignores. |
+| Rotary encoder with push switch on GPIO pins | Moderate | Suits a finished device. Linux `rotary-encoder` and `gpio-keys` drivers, set up in the board's device tree. |
+| Microcontroller reading the encoder, acting as a USB keyboard | Moderate | Works with any board; adds a part and its firmware. |
+
+### Check before buying
+
+- **Push switch:** not every encoder has one.
+- **Detents:** one click should give one step. Some encoders send two or four
+  counts per click, which would skip peers unless the driver matches.
+- **Pins:** the GPIO option needs two free inputs for rotation and one for the
+  press.
+- **Bounce:** cheap mechanical encoders can send false steps; filtering or a
+  better part may be needed.
+
+### Verifying a device
+
+Plug it into a Linux machine, run `sudo evtest`, pick the device, then roll and
+press it. Compare the reported events with the table above.
+
+With GPIO, prefer arrow keys if the driver can send them. A device that only
+scrolls may not behave like a mouse on every display stack: test it on the one
+chosen.
+
+Choose the board first (question 1): it decides which options are practical.
+
