@@ -14,6 +14,7 @@ set(expected
     bin/stun-client
     bin/stun-server
     bin/turn-server
+    bin/wifi-helper
     share/stun/config/sip-prod.lua
     share/stun/config/sip-device.lua
     share/stun/config/turn-prod.lua)

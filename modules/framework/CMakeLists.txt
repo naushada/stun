@@ -14,7 +14,7 @@ foreach(_pc IN ITEMS PkgConfig::LIBEVENT PkgConfig::LIBEVENT_OPENSSL PkgConfig::
     stun_sanitize_pc_target(${_pc})
 endforeach()
 
-add_library(framework src/byte_order.cpp src/event_loop.cpp src/udp_socket.cpp src/crypto.cpp src/tcp.cpp src/tls.cpp src/lua_config.cpp)
+add_library(framework src/byte_order.cpp src/event_loop.cpp src/udp_socket.cpp src/crypto.cpp src/tcp.cpp src/tls.cpp src/lua_config.cpp src/unix_dgram.cpp)
 target_include_directories(framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(framework PUBLIC PkgConfig::LIBEVENT PkgConfig::LIBEVENT_OPENSSL PkgConfig::LIBSSL PkgConfig::LIBCRYPTO PkgConfig::LUA)
 

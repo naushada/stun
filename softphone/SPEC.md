@@ -213,6 +213,34 @@ Whatever is not entered keeps the value supplied earlier.
 - **SIP login:** username and password only; the server address is preset.
 - **Peer list login:** a separate one, preset; not asked on the device.
 
+## 7c. Wi-Fi screen
+
+*Built:* `wifi-helper` (`modules/wifi`), tested against a fake
+`wpa_supplicant` only. *Not built:* the screen in the UI.
+
+Wi-Fi is managed by `wpa_supplicant`, without NetworkManager or ConnMan.
+
+```text
+UI ──pipes──▶ wifi-helper ──control socket──▶ wpa_supplicant
+```
+
+- `wifi-helper` is a small C++ program started by the UI. It needs no root:
+  `wpa_supplicant` gives its control socket to a group the softphone is in.
+- Lines, as in §6. Commands: `SCAN`, `CONNECT <ssid-as-hex> <password>`,
+  `USE_SAVED`, `QUIT`; no password for an open network. Events:
+  `NETWORK <ssid-as-hex> <signal> <open|secured>`, `SCAN_END`,
+  `CONNECTED`, `FAILED <text>`, `ERROR <text>`, `NEED_NETWORK` (nothing saved). Hex because a network name can
+  hold any bytes.
+- The network is saved with `lua_file::write_table()` (owner only), and only
+  after it has connected. `wpa_supplicant` does not save it itself.
+- The UI shows this screen before the SIP login: pick a network with the wheel,
+  then type its password. The 15 s countdown works as in §7b.
+- First version: WPA2/WPA3 personal and open networks. No hidden or enterprise
+  networks.
+- Unix socket I/O goes through a new `framework` wrapper.
+- Tests use a fake `wpa_supplicant` socket. Real Wi-Fi can only be tried on the
+  Pi.
+
 ## 8. Later phase: video
 
 *Decided:* no video for now; it comes after voice works on real hardware.
