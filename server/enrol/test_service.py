@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import http.client
 import io
@@ -64,7 +65,8 @@ class Requests(Served):
     def test_enrol_and_confirm(self):
         status, reply, response = self.enrol()
         self.assertEqual(status, 200)
-        self.assertEqual(sorted(reply), ["name", "sip_password", "sip_username"])
+        self.assertEqual(sorted(reply), ["list_password", "list_user", "name", "sip_password",
+                                         "sip_username"])
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         status, _, _ = self.post("/confirm", {"serial": SERIAL,
                                               "sip_password": reply["sip_password"]})
@@ -90,7 +92,8 @@ class Requests(Served):
         self.assertEqual(self.post("/other", {})[0], 404)
         for headers in [{"Content-Length": "-1"}, {"Content-Length": "abc"}]:
             self.assertEqual(self.post("/enrol", "{}", headers=headers)[0], 400)
-        self.assertEqual(self.post("/enrol", {}, method="GET")[0], 501)
+        self.assertEqual(self.post("/enrol", {}, method="GET")[0], 404)
+        self.assertEqual(self.post("/enrol", {}, method="PUT")[0], 501)
         self.assertEqual(self.calls, [])
 
     def test_address_must_be_given(self):
@@ -114,6 +117,47 @@ class Requests(Served):
         again = os.path.join(self.dir.name, "old.sock")
         for _ in range(2):
             service.Server(again, self.service, service.Limits()).server_close()
+
+
+class ListAuth(Served):
+    def auth(self, user, password, address="198.51.100.1", header=None):
+        connection = Connection(self.socket)
+        value = header if header is not None else "Basic " + base64.b64encode(
+            ("%s:%s" % (user, password)).encode()).decode()
+        headers = {"X-Client-Address": address}
+        if value:
+            headers["Authorization"] = value
+        connection.request("GET", "/auth/list", headers=headers)
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        return response
+
+    def test_device_login(self):
+        password = self.enrol()[1]["list_password"]
+        for _ in range(100):  # fetching is not limited
+            self.assertEqual(self.auth(SERIAL, password).status, 200)
+        self.assertNotIn(password, self.log.getvalue())
+
+    def test_refused(self):
+        response = self.auth(SERIAL, "wrong")
+        self.assertEqual(response.status, 401)
+        self.assertTrue(response.getheader("WWW-Authenticate").startswith("Basic"))
+        headers = ["", "Basic", "Basic !!!", "Bearer x", "Basic " + "A" * 5000,
+                   "Basic " + base64.b64encode(b"\xff\xfe").decode()]
+        for i, header in enumerate(headers):  # each from its own address: no waiting
+            self.assertEqual(self.auth("", "", header=header, address="203.0.113.%d" % i).status,
+                             401, header[:20])
+
+    def test_guessing_is_slowed(self):
+        password = self.enrol()[1]["list_password"]
+        for _ in range(5):
+            self.assertEqual(self.auth(SERIAL, "wrong", "203.0.113.2").status, 401)
+        self.assertEqual(self.auth(SERIAL, password, "203.0.113.2").status, 429)
+        self.assertEqual(self.auth(SERIAL, password).status, 200)  # the owner
+        for i in range(40):
+            status = self.auth("%08x" % i, "x", "203.0.113.3").status
+        self.assertEqual(status, 429)
 
 
 class Limited(Served):

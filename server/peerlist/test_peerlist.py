@@ -32,6 +32,25 @@ class Lines(unittest.TestCase):
         self.assertNotIn("192.0.2.1", text)
         self.assertNotIn("198.51.100.7", text)
 
+    def test_device_names(self):
+        names = {"aaaaaaaa": "Reception", "bbbbbbbb": "kitchen"}
+        self.assertEqual(
+            peerlist.peer_list(dump(("aaaaaaaa", [9]), ("bbbbbbbb", [9]), ("bob", [9])),
+                               SERVER, names),
+            "sip:bob@203.0.113.5:5080 bob\n"
+            "sip:bbbbbbbb@203.0.113.5:5080 kitchen\n"
+            "sip:aaaaaaaa@203.0.113.5:5080 Reception\n")
+
+    def test_names_are_read_from_the_device_records(self):
+        record = ('    ["%s"] = { name = "%s", state = "%s", code = "", first_used = "", '
+                  'secret = "", list = "", account = true, updated = "2026-01-01T00:00:00Z" },\n')
+        with tempfile.NamedTemporaryFile("w", suffix=".lua") as f:
+            f.write("return {\n  devices = {\n" + record % ("aaaaaaaa", "Front desk", "active")
+                    + record % ("bbbbbbbb", "Old", "revoked") + "  },\n}\n")
+            f.flush()
+            self.assertEqual(peerlist.device_names(f.name), {"aaaaaaaa": "Front desk"})
+        self.assertEqual(peerlist.device_names("/no/such/file"), {})
+
     def test_nobody(self):
         self.assertEqual(peerlist.peer_list(dump(), SERVER), "")
 

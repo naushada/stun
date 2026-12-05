@@ -41,7 +41,12 @@ class Base(Case):
 class Enrol(Base):
     def test_creates_the_account(self):
         reply = self.service.enrol(SERIAL, self.code)
-        self.assertEqual((reply["name"], reply["sip_username"]), ("Kitchen", SERIAL))
+        self.assertEqual((reply["name"], reply["sip_username"], reply["list_user"]),
+                         ("Kitchen", SERIAL, SERIAL))
+        self.assertRegex(reply["list_password"], r"^[a-z0-9]{24}$")
+        self.assertNotEqual(reply["list_password"], reply["sip_password"])
+        with open(self.file) as f:
+            self.assertNotIn(reply["list_password"], f.read())
         self.assertRegex(reply["sip_password"], r"^[a-z0-9]{24}$")
         self.assertEqual(self.accounts, {SERIAL + "@" + DOMAIN: reply["sip_password"]})
         r = self.record()
@@ -123,6 +128,30 @@ class Confirm(Base):
             self.assertEqual(self.run_tool(command, SERIAL)[0], 0)
             with self.assertRaises(enrol.Refused):
                 self.service.confirm(SERIAL, password)
+
+
+class ListLogin(Base):
+    def test_the_issued_password_only(self):
+        old = self.service.enrol(SERIAL, self.code)["list_password"]
+        reply = self.service.enrol(SERIAL, self.code)
+        new = reply["list_password"]
+        self.service.list_login(SERIAL, new)  # before confirming, too
+        self.service.confirm(SERIAL, reply["sip_password"])
+        self.service.list_login(SERIAL.upper(), new)
+        for serial, password in [(SERIAL, old), (SERIAL, reply["sip_password"]), (SERIAL, ""),
+                                 (SERIAL, None), ("bbbbbbbb", new), (None, new),
+                                 (SERIAL, "\u00e9" * 24)]:
+            with self.assertRaises(enrol.Refused, msg=repr(password)):
+                self.service.list_login(serial, password)
+
+    def test_gone_after_revoke_or_reopen(self):
+        for command in ("revoke", "reopen"):
+            password = self.service.enrol(SERIAL, self.code)["list_password"]
+            self.assertEqual(self.run_tool(command, SERIAL)[0], 0)
+            with self.assertRaises(enrol.Refused):
+                self.service.list_login(SERIAL, password)
+            out = self.run_tool("reopen", SERIAL)[1]
+            self.code = re.search(r"code: (\S+)", out).group(1)
 
 
 class Kamctl(unittest.TestCase):

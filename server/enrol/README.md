@@ -38,7 +38,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now softphone-enrol
 systemctl is-active softphone-enrol                    # active
 
-cd ~/peerlist        # with the new Caddyfile and compose.yml; .env stays
+cd ~/peerlist        # with the new files; .env stays
+sudo install -m 755 peerlist.py /usr/local/lib/softphone-peers/peerlist.py
 sudo docker compose up -d --force-recreate
 ```
 
@@ -75,8 +76,12 @@ web server passes the device's address in `X-Client-Address`.
 
 | Request | Body | `200` reply |
 |---|---|---|
-| `POST /enrol` | `{"serial": "...", "code": "..."}` | `{"name", "sip_username", "sip_password"}` |
+| `POST /enrol` | `{"serial": "...", "code": "..."}` | `{"name", "sip_username", "sip_password", "list_user", "list_password"}` |
 | `POST /confirm` | `{"serial": "...", "sip_password": "..."}` | `{}` |
+
+The web server also asks it `GET /auth/list` to check a device's login for
+`https://.../device/peers.txt`; that request is not reachable from outside.
+Install the new `peerlist.py` too, so that the list shows device names.
 
 | Status | Meaning for the device |
 |---|---|

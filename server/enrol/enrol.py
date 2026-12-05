@@ -3,6 +3,7 @@
 The web connection and the limits per source address are not here.
 """
 import datetime
+import hashlib
 import hmac
 import re
 import secrets
@@ -34,6 +35,15 @@ def _serial(serial):
     raise Refused()
 
 
+def _generate():
+    return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_LENGTH))
+
+
+def _list_hash(password):
+    # random and long, so a plain hash is enough: it is checked at every fetch
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
 class Service:
     def __init__(self, path, domain, kamctl=devices.run_kamctl, clock=None):
         self.path = path
@@ -42,7 +52,7 @@ class Service:
         self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
 
     def enrol(self, serial, code):
-        """The device's name and new SIP login."""
+        """The device's name, new SIP login and new peer list login."""
         serial = _serial(serial)
         if not isinstance(code, str) or not CODE.fullmatch(code):
             raise Refused()
@@ -54,7 +64,9 @@ class Service:
             now = self.clock()
             if not (usable and matches) or self._expired(record, now):
                 raise Refused()
-            password = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_LENGTH))
+            password = _generate()
+            list_password = _generate()
+            record["list"] = _list_hash(list_password)
             record["first_used"] = record["first_used"] or now.strftime(TIME)
             record["updated"] = now.strftime(TIME)
             record["secret"] = devices.hash_code(password)
@@ -65,7 +77,8 @@ class Service:
             if not (self.kamctl(["add", account, password])
                     or self.kamctl(["passwd", account, password])):
                 raise Unavailable()
-            return {"name": record["name"], "sip_username": serial, "sip_password": password}
+            return {"name": record["name"], "sip_username": serial, "sip_password": password,
+                    "list_user": serial, "list_password": list_password}
 
     def confirm(self, serial, password):
         """The device has saved its login: the code stops working."""
@@ -83,6 +96,18 @@ class Service:
                 record.update(state="active", code="", first_used="",
                               updated=self.clock().strftime(TIME))
                 devices.save(self.path, records)
+
+    def list_login(self, serial, password):
+        """Refused unless this is the device's peer list login."""
+        serial = _serial(serial)
+        if not isinstance(password, str):
+            raise Refused()
+        with devices.locked(self.path):
+            record = devices.load(self.path).get(serial)
+        known = record is not None and record["state"] != "revoked" and record["list"]
+        expected = record["list"] if known else _list_hash("nothing")
+        if not (hmac.compare_digest(expected, _list_hash(password)) and known):
+            raise Refused()
 
     @staticmethod
     def _expired(record, now):

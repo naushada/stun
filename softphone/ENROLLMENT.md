@@ -102,7 +102,8 @@ revoked, and a call already in progress is not cut by revoking.
 
 ```text
 device ──HTTPS──▶ Caddy (container) ──local socket──▶ enrolment service (host)
-                    └─ serves peers.txt                 ├─ device records
+                    └─ serves peers.txt  (asks it       ├─ device records
+                       about device logins)
                                                         └─ kamctl
 ```
 
@@ -149,7 +150,8 @@ Changes to what exists:
    with task 4.
 4. Web endpoint with limits: 4a service on a local socket (**built**,
    `server/enrol/service.py`); 4b web server and install (**built**, not
-   yet installed); 4c a list login for each device.
+   yet installed); 4c a list login for
+   each device and device names in the list (**built**, not yet installed).
 5. Device: send the request, save the result.
 6. Device: setup screens.
 7. Try one real device end to end.

@@ -1,4 +1,5 @@
-# Over HTTPS: the peer list (with a login), and device enrolment, passed to the
+# Over HTTPS: the peer list (a shared login on /peers.txt, each enrolled
+# device's own on /device/peers.txt), and device enrolment, passed to the
 # service in ../enrol. With a public host name Caddy gets and renews the
 # certificate itself.
 {$PEERS_DOMAIN} {
@@ -7,6 +8,19 @@
 		basic_auth {
 			{$PEERS_USER} {$PEERS_PASSWORD_HASH}
 		}
+		root * /srv
+		header Cache-Control no-store
+		file_server
+	}
+	# The service says whether a device's login is good, so a new or revoked
+	# device needs nothing changed here.
+	@device path /device/peers.txt
+	handle @device {
+		forward_auth unix//run/softphone-enrol/enrol.sock {
+			uri /auth/list
+			header_up X-Client-Address {remote_host}
+		}
+		rewrite * /peers.txt
 		root * /srv
 		header Cache-Control no-store
 		file_server

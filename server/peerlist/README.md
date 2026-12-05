@@ -11,6 +11,10 @@ The container sees only `peers.txt`; it has no access to Kamailio. Status: the
 script is tested against sample output, and installed once on an Ubuntu VPS
 with a DuckDNS name: certificate obtained, login accepted, list served.
 
+Enrolled devices use `/device/peers.txt` with their own login, checked by
+[the enrolment service](../enrol/README.md); the shared login below is for
+everything else. The list shows an enrolled device's name.
+
 Limits: everyone with the list login sees every registered user name. A client
 that vanishes without unregistering stays listed until its registration expires.
 

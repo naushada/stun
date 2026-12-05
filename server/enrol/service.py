@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The enrolment service: POST /enrol and /confirm on a local socket.
+"""The enrolment service: POST /enrol and /confirm on a local socket, and
+GET /auth/list, by which the web server checks a device's peer list login.
 
 Only the web server may reach the socket. It must pass the device's address in
 X-Client-Address, which the limits are counted by.
 """
 import argparse
+import base64
 import collections
 import http.server
 import ipaddress
@@ -34,8 +36,9 @@ class Limits:
         self.failures = {}  # (address, serial): [count, time of the last]
         self.swept = clock()
 
-    def allow(self, address, serial):
-        """Seconds to wait; 0 to go ahead."""
+    def allow(self, address, serial, count_it=True):
+        """Seconds to wait; 0 to go ahead. Without count_it the request does not
+        use up the address's allowance: only its failure will."""
         with self.lock:
             now = self.clock()
             self._sweep(now)
@@ -47,13 +50,16 @@ class Limits:
                 times.popleft()
             if len(times) >= PER_MINUTE:
                 return int(60 - (now - times[0])) + 1
-            times.append(now)
+            if count_it:
+                times.append(now)
             return 0
 
-    def failed(self, address, serial):
+    def failed(self, address, serial, count_request=False):
         with self.lock:
             count, last = self.failures.get((address, serial), (0, 0))
             now = self.clock()
+            if count_request:
+                self.requests[address].append(now)
             if now - last >= WAIT_SECONDS:
                 count = 0
             self.failures[(address, serial)] = (count + 1, now)
@@ -78,9 +84,46 @@ def source(text):
     return str(address)
 
 
+def basic(header):
+    """(user, password) of a Basic Authorization header, or (None, None)."""
+    try:
+        kind, value = (header or "").split(" ", 1)
+        if kind.lower() != "basic" or len(value) > BODY_LIMIT:
+            return None, None
+        user, password = base64.b64decode(value, validate=True).decode("utf-8").split(":", 1)
+        return user, password
+    except ValueError:
+        return None, None
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 10  # a request that stalls is dropped
     FIELDS = {"/enrol": "code", "/confirm": "sip_password"}
+
+    def do_GET(self):
+        if self.path != "/auth/list":
+            return self.answer(404, {"error": "not found"})
+        try:
+            address = source(self.headers.get("X-Client-Address"))
+        except ValueError:
+            return self.answer(400, {"error": "bad request"})
+        user, password = basic(self.headers.get("Authorization"))
+        known = user is not None and devices.SERIAL.fullmatch(user.lower())
+        label = user.lower() if known else "?"
+        wait = self.server.limits.allow(address, label, count_it=False)
+        if wait:
+            return self.answer(429, {"error": "wait"}, {"Retry-After": str(wait)})
+        try:
+            self.server.service.list_login(user, password)
+        except enrol.Refused:
+            self.server.limits.failed(address, label, count_request=True)
+            self.note(label, address, "refused")
+            return self.answer(401, {"error": "refused"},
+                               {"WWW-Authenticate": 'Basic realm="softphone"'})
+        except (devices.Problem, OSError) as e:
+            self.note(label, address, "unavailable %s" % type(e).__name__)
+            return self.answer(503, {"error": "unavailable"})
+        self.answer(200, {})  # not logged: every device asks all the time
 
     def do_POST(self):
         if self.path not in self.FIELDS:
