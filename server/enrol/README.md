@@ -2,9 +2,10 @@
 
 Design: [softphone/ENROLLMENT.md](../../softphone/ENROLLMENT.md).
 
-Built so far: `devices.py`, the admin tool for device records. **Enrolment
-itself is not built**, so a printed code cannot be used yet. Not tried on a
-server.
+Built so far: `devices.py`, the admin tool for device records, and `enrol.py`,
+the enrolment logic. **There is no web endpoint yet**, so a printed code cannot
+be used. Neither has run on a server. `kamctl` receives each new password as an
+argument, so other users of the server could see it in the process list.
 
 ```bash
 export ENROL_SIP_DOMAIN=VPS_IP               # needed to remove accounts

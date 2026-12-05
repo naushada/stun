@@ -144,7 +144,9 @@ Changes to what exists:
 1. This design: **approved**.
 2. Admin tool: add, list, revoke, re-open. **Built** (`server/enrol`), not yet
    tried on a server.
-3. Enrolment logic: check a code, create the account.
+3. Enrolment logic: check a code, create the account, confirm. **Built**
+   (`server/enrol/enrol.py`); the per-address limits and the list login come
+   with task 4.
 4. Web endpoint with limits.
 5. Device: send the request, save the result.
 6. Device: setup screens.

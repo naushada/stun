@@ -30,7 +30,7 @@ SERIAL = re.compile(r"[0-9a-f]{8,32}")
 NAME = re.compile(r"[!#-\[\]-~](?:[ !#-\[\]-~]{0,30}[!#-\[\]-~])?")
 RECORD = re.compile(
     r'    \["([0-9a-f]{8,32})"\] = \{ name = "([^"\\]+)", state = "(%s)", code = "([0-9a-f$]*)", '
-    r'first_used = "([0-9TZ:-]*)", account = (true|false), updated = "([0-9TZ:-]+)" \},'
+    r'first_used = "([0-9TZ:-]*)", secret = "([0-9a-f$]*)", account = (true|false), updated = "([0-9TZ:-]+)" \},'
     % "|".join(STATES))
 HEAD = ["return {", "  devices = {"]
 TAIL = ["  },", "}"]
@@ -69,8 +69,9 @@ def load(path):
         match = RECORD.fullmatch(line)
         if not match:
             raise Problem("%s is damaged: %r" % (path, line[:40]))
-        serial, name, state, code, first_used, account, updated = match.groups()
+        serial, name, state, code, first_used, secret, account, updated = match.groups()
         records[serial] = {"name": name, "state": state, "code": code, "first_used": first_used,
+                           "secret": secret,
                            "account": account == "true", "updated": updated}
     return records
 
@@ -81,8 +82,8 @@ def save(path, records):
     for serial in sorted(records):
         r = records[serial]
         line = ('    ["%s"] = { name = "%s", state = "%s", code = "%s", first_used = "%s", '
-                'account = %s, updated = "%s" },'
-                % (serial, r["name"], r["state"], r["code"], r["first_used"],
+                'secret = "%s", account = %s, updated = "%s" },'
+                % (serial, r["name"], r["state"], r["code"], r["first_used"], r["secret"],
                    "true" if r["account"] else "false", r["updated"]))
         if not RECORD.fullmatch(line):
             raise Problem("refusing to write a record that could not be read back")
@@ -111,11 +112,18 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def succeeded(args, status, output):
+    # removing an account that is not there leaves what was wanted
+    return status == 0 or (args[0] == "rm" and "non-existent user" in output)
+
+
 def run_kamctl(args):
     try:
-        return subprocess.run(["kamctl", *args], capture_output=True, timeout=20).returncode == 0
+        result = subprocess.run(["kamctl", *args], capture_output=True, text=True,
+                                errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return False
+    return succeeded(args, result.returncode, result.stdout + result.stderr)
 
 
 def find(records, serial):
@@ -131,7 +139,7 @@ def check_name(records, serial, name):
 
 def new_code(record):
     code = "".join(secrets.choice(LETTERS) for _ in range(CODE_LENGTH))
-    record.update(code=hash_code(code), state="waiting", first_used="")
+    record.update(code=hash_code(code), state="waiting", first_used="", secret="")
     return code
 
 
@@ -175,7 +183,7 @@ def command(args, kamctl):
         if args.command == "reopen" and removed:
             code = new_code(record)
         else:
-            record.update(state="revoked", code="", first_used="")
+            record.update(state="revoked", code="", first_used="", secret="")
         if not removed:
             print("The SIP account was NOT removed (kamctl failed). Run revoke again.",
                   file=sys.stderr)
