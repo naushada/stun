@@ -4,9 +4,11 @@ Design: [softphone/ENROLLMENT.md](../../softphone/ENROLLMENT.md).
 
 Built so far: `devices.py`, the admin tool for device records, `enrol.py`,
 the enrolment logic, `service.py`, which serves it on a local socket, and the
-web server rules that forward to it. **Devices cannot use it yet**, so a printed code cannot
-be used. Neither has run on a server. `kamctl` receives each new password as an
-argument, so other users of the server could see it in the process list.
+web server rules that forward to it. Status: installed once on an Ubuntu 24.04
+VPS (Python 3.12, MySQL), where a test device enrolled with a real `kamctl` and
+was revoked. The softphone app has only enrolled against a local copy; no real
+device has used the server. `kamctl` receives each new password as an argument,
+so other users of the server could see it in the process list.
 
 ```bash
 export ENROL_SIP_DOMAIN=VPS_IP               # needed to remove accounts
