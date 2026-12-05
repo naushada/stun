@@ -41,7 +41,8 @@ return {
     -- Logging: no per-message SIP dumps in production.
     log_hex = false,
     log_level = {
-        sip = "notice",
+        -- "debug" logs every message (digest responses masked), to find faults
+        sip = os.getenv("SIP_LOG_LEVEL") or "notice",
         rtp = "warning",
         audio = "warning",
         client = "notice", -- STUN queries

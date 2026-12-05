@@ -28,6 +28,12 @@ that vanishes without unregistering stays listed until its registration expires.
 
 Keep the account token private. A fixed address needs no updater script.
 
+The **domains** table lists each name with its **current ip** and when it last
+**changed**. One account holds up to 5 names (the counter beside the heading),
+and several may point to the same server. The web server here answers only for
+the one in `PEERS_DOMAIN`, so another name needs its own web server rule before
+it serves anything. Leave **ipv6** empty unless the server is set up for it.
+
 ## Install on the VPS
 
 Needs Python 3, Docker with the Compose plugin, ports 80 and 443 open, and a
