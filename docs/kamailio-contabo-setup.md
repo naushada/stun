@@ -303,36 +303,31 @@ sudo podman run --rm --init --name alice --network host \
 
 ---
 
-## Phase C — media / NAT (RTPEngine + nathelper)
+## Phase C — media relay (rtpengine)
 
-For RTP to traverse NAT and for calls *back to* NAT'd clients. Needed only once
-media matters. RTPEngine runs in Docker (still maintained) on host networking.
+Without it, audio goes straight between the two devices. That failed here for
+two clients behind the same router: the call connected and neither side heard
+anything. With the relay, all audio passes through the server; the devices need
+no change. The server then carries every call's audio (about 90 kbit/s each way
+per party for G.711).
 
-`/opt/rtpengine/docker-compose.yml`:
-
-```yaml
-services:
-  rtpengine:
-    image: sipwise/rtpengine:latest
-    container_name: rtpengine
-    network_mode: host
-    restart: unless-stopped
-    # $VPS_IP must be the public address: rtpengine puts it in SDP c=/m= lines.
-    # Pin the port range so it matches the ufw rule above (both default to
-    # 30000-40000 today, but pinning keeps the two in sync if either changes).
-    command: ["rtpengine", "--interface=$VPS_IP", "--listen-ng=127.0.0.1:2223",
-              "--port-min=30000", "--port-max=40000"]
-```
+[`scripts/add-media-relay.sh`](../scripts/add-media-relay.sh) installs
+`rtpengine` from Ubuntu (user-space relaying) and adds the relay lines to a
+configuration written by `setup-kamailio-phase-a.sh`:
 
 ```bash
-cd /opt/rtpengine && docker compose up -d
+sudo bash add-media-relay.sh VPS_IP
+sudo systemctl restart kamailio     # the script prints this, and how to undo
 ```
 
-In `kamailio.cfg`: `loadmodule "rtpengine.so"`, `loadmodule "nathelper.so"`,
-`fix_nated_register()` in the REGISTER route, and an `rtpengine_manage()` in the
-media path (INVITE/200). `rtpengine.so` talks to `udp:127.0.0.1:2223` by default,
-which matches `--listen-ng`. The RTP port range must match the
-`30000:40000/udp` ufw rule.
+The firewall must allow UDP 30000-40000, also in the provider's own firewall if
+there is one.
+
+Status: tested locally with a real call
+([`scripts/test-media-relay.sh`](../scripts/test-media-relay.sh), Kamailio 5.7,
+no database or passwords). Installed once on a live Kamailio 6.1 server: a
+two-minute call between two clients behind one router then had audio both ways,
+with over 99% of packets received.
 
 ---
 
