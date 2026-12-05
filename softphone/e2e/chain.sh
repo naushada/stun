@@ -62,6 +62,19 @@ cp /ui/src/softphone/softphone.css ui/softphone/
 Xvfb :99 -screen 0 480x360x24 >/dev/null 2>&1 &
 export DISPLAY=:99
 export SOFTPHONE_SETUP=1
+# There is no Wi-Fi here: a stand-in for wifi-helper with a saved network.
+cat > fake-wifi.sh <<'FAKE'
+while read -r line; do
+    echo "$line" >> /out/wifi.log
+    case "$line" in
+        SCAN) echo SCAN_END ;;
+        USE_SAVED) echo CONNECTED ;;
+        QUIT) exit 0 ;;
+    esac
+done
+FAKE
+rm -f /out/wifi.log
+export SOFTPHONE_WIFI="sh /tmp/fake-wifi.sh"
 sleep 3
 
 /app/build/softphone-launcher \
@@ -88,6 +101,11 @@ answer() {
     xdotool click 2
     sleep 1
 }
+shot 0-wifi
+xdotool mousemove 240 160 click 2  # the wheel starts on "Saved network"
+check "saved Wi-Fi chosen" 'await "^USE_SAVED" 10 /out/wifi.log'
+check "Wi-Fi helper told to quit" 'await "^QUIT" 10 /out/wifi.log'
+sleep 1
 shot 0-setup
 answer alice
 answer wheelpass123

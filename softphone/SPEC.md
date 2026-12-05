@@ -166,6 +166,7 @@ Still missing:
    | `SOFTPHONE_PEERS_USER`, `SOFTPHONE_PEERS_PASSWORD` | Basic login; needs `https` unless the server is on this machine |
    | `SOFTPHONE_PEERS_REFRESH` | Seconds between refreshes (default 30, at least 5) |
    | `SOFTPHONE_SELF` | Own SIP address, left out of the list |
+  | `SOFTPHONE_WIFI` | The `wifi-helper` command (split at spaces): show the Wi-Fi screen first |
   | `SOFTPHONE_SETUP` | `1`: ask for the SIP login at startup. Use with `config/sip-device.lua` |
 
    A failed query is retried after 5 s, doubling to 5 minutes, and the old list
@@ -188,7 +189,7 @@ Enter/Return key, which saves what was typed.
 ## 7b. Setup at power-on
 
 *Built:* the SIP login screens, tried on a virtual display and a local server.
-*Not built:* the Wi-Fi screen. *Not done:* the entered user name does not set
+The Wi-Fi screen is described in §7c. *Not done:* the entered user name does not set
 `SOFTPHONE_SELF`, so the peer list may include the device itself.
 
 At every power-on the softphone asks for the Wi-Fi details, then the SIP login.
@@ -216,7 +217,7 @@ Whatever is not entered keeps the value supplied earlier.
 ## 7c. Wi-Fi screen
 
 *Built:* `wifi-helper` (`modules/wifi`), tested against a fake
-`wpa_supplicant` only. *Not built:* the screen in the UI.
+`wpa_supplicant` only, and the screen in the UI, tested with a stand-in helper.
 
 Wi-Fi is managed by `wpa_supplicant`, without NetworkManager or ConnMan.
 
@@ -234,7 +235,10 @@ UI ──pipes──▶ wifi-helper ──control socket──▶ wpa_supplicant
 - The network is saved with `lua_file::write_table()` (owner only), and only
   after it has connected. `wpa_supplicant` does not save it itself.
 - The UI shows this screen before the SIP login: pick a network with the wheel,
-  then type its password. The 15 s countdown works as in §7b.
+  then type its password. The list also offers the saved network, "Scan again"
+  and "Skip Wi-Fi" (for a wired device).
+- With a saved network the list counts down 15 s and then uses it, also after a
+  failed attempt, so a device left alone recovers once its network is back.
 - First version: WPA2/WPA3 personal and open networks. No hidden or enterprise
   networks.
 - Unix socket I/O goes through a new `framework` wrapper.

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
 
 /** The pipes to the SIP client: events in, commands out. */
 public final class ClientLink {
@@ -21,12 +22,20 @@ public final class ClientLink {
 
     private final InputStream events;
     private final OutputStream commands;
-    private final Listener listener;
+    private final Consumer<String> lines;
+    private final Runnable closed;
 
     public ClientLink(InputStream events, OutputStream commands, Listener listener) {
+        this(events, commands, line -> EventParser.parse(line).ifPresent(listener::onEvent),
+                listener::onClosed);
+    }
+
+    /** The same pipes with the lines left unparsed, as for wifi-helper. */
+    ClientLink(InputStream events, OutputStream commands, Consumer<String> lines, Runnable closed) {
         this.events = events;
         this.commands = commands;
-        this.listener = listener;
+        this.lines = lines;
+        this.closed = closed;
     }
 
     public void start() {
@@ -56,7 +65,7 @@ public final class ClientLink {
             for (int b; (b = in.read()) >= 0;) {
                 if (b == '\n') {
                     if (!tooLong) {
-                        EventParser.parse(line.toString(StandardCharsets.UTF_8)).ifPresent(listener::onEvent);
+                        lines.accept(line.toString(StandardCharsets.UTF_8));
                     }
                     line.reset();
                     tooLong = false;
@@ -69,7 +78,7 @@ public final class ClientLink {
         } catch (IOException e) {
             System.err.println("softphone: reading events failed: " + e.getMessage());
         } finally {
-            listener.onClosed();
+            closed.run();
         }
     }
 }

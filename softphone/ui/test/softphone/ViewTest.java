@@ -263,6 +263,8 @@ public final class ViewTest {
         stage.setScene(scene);
         stage.show();
         SetupScreens setup = new SetupScreens(scene, main, main.wheel, sent::add);
+        check(scene.getRoot() == main, "nothing before start");
+        setup.start();
         check(scene.getRoot() instanceof KeyboardView, "starts with setup");
         setup.event(event(Event.Type.NEED_ACCOUNT));
         check(!((KeyboardView) scene.getRoot()).countdown.isVisible(), "no countdown with nothing saved");
@@ -277,6 +279,68 @@ public final class ViewTest {
         setup.event(event(Event.Type.REGISTERED));
         check(scene.getRoot() == main && sent.size() == 2, "accepted");
         stage.close();
+    }
+
+    // The Wi-Fi screen with a stand-in helper process. Runs on the test's thread.
+    private static void wifiScreens() throws Exception {
+        java.nio.file.Path log = java.nio.file.Files.createTempFile("wifi", ".log");
+        java.nio.file.Path script = java.nio.file.Files.createTempFile("wifi", ".sh");
+        java.nio.file.Files.writeString(script, """
+                while read line; do
+                  echo "$line" >> "$1"
+                  case "$line" in
+                    SCAN) echo NEED_NETWORK; echo "NETWORK 686f6d65 -40 secured"; echo SCAN_END ;;
+                    CONNECT*) echo CONNECTED ;;
+                    QUIT) exit 0 ;;
+                  esac
+                done
+                """);
+        Scene[] scene = new Scene[1];
+        var done = new java.util.concurrent.CountDownLatch(1);
+        onFx(() -> {
+            scene[0] = new Scene(new javafx.scene.layout.VBox(), 480, 360);
+            scene[0].getStylesheets().add(SoftphoneApp.class.getResource("softphone.css").toExternalForm());
+            new WifiScreens(scene[0], done::countDown)
+                    .start(List.of("sh", script.toString(), log.toString()));
+        });
+        PeerWheel wheel = waitFor(scene, PeerWheel.class);
+        onFx(() -> {
+            check(wheel.selected().map(Peer::name).equals(java.util.Optional.of("home")), "network listed");
+            on(wheel, KeyCode.ENTER, "");
+        });
+        KeyboardView keyboard = waitFor(scene, KeyboardView.class);
+        onFx(() -> type(keyboard, "password1"));
+        check(done.await(10, java.util.concurrent.TimeUnit.SECONDS), "finished");
+        for (int i = 0; i < 100 && !java.nio.file.Files.readString(log).contains("QUIT"); i++) {
+            Thread.sleep(50);
+        }
+        String sent = java.nio.file.Files.readString(log);
+        check(sent.equals("SCAN\nCONNECT 686f6d65 password1\nQUIT\n"), "helper got " + sent);
+        java.nio.file.Files.delete(log);
+        java.nio.file.Files.delete(script);
+    }
+
+    private static void onFx(Runnable action) throws Exception {
+        var ran = new java.util.concurrent.FutureTask<Void>(action, null);
+        javafx.application.Platform.runLater(ran);
+        ran.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    // The first node of this type to appear on the screen.
+    private static <T> T waitFor(Scene[] scene, Class<T> type) throws Exception {
+        List<T> found = new ArrayList<>();
+        for (int i = 0; i < 100 && found.isEmpty(); i++) {
+            onFx(() -> {
+                var root = scene[0].getRoot();
+                if (type.isInstance(root)) {
+                    found.add(type.cast(root));
+                }
+                root.getChildrenUnmodifiable().stream().filter(type::isInstance)
+                        .forEach(n -> found.add(type.cast(n)));
+            });
+            Thread.sleep(50);
+        }
+        return found.get(0);
     }
 
     private static String chosen(SoftphoneView v) {
@@ -369,6 +433,7 @@ public final class ViewTest {
 
     public static void main(String[] args) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
+        Platform.setImplicitExit(false);  // tests close windows and go on
         Platform.startup(() -> {
             try {
                 run();
@@ -384,6 +449,7 @@ public final class ViewTest {
             }
         });
         check(done.await(60, TimeUnit.SECONDS), "finished");
+        wifiScreens();  // needs the JavaFX thread free between steps
         Platform.exit();
         if (failures > 0) System.exit(1);
         System.out.println("View: all tests passed");

@@ -18,7 +18,8 @@ import java.util.List;
  * SOFTPHONE_PEERS_URL. Optional: SOFTPHONE_PEERS_USER and
  * SOFTPHONE_PEERS_PASSWORD (login), SOFTPHONE_PEERS_REFRESH (seconds) and
  * SOFTPHONE_SELF (own SIP address, left out of the list), SOFTPHONE_SETUP=1
- * (ask for the SIP login at startup; the client needs account_file).
+ * (ask for the SIP login at startup; the client needs account_file),
+ * SOFTPHONE_WIFI (the wifi-helper command: show the Wi-Fi screen first).
  */
 public final class SoftphoneApp extends Application {
     private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(5);
@@ -77,9 +78,24 @@ public final class SoftphoneApp extends Application {
         stage.setMinHeight(360);
         stage.show();
         view[0].wheel.requestFocus();
-        // on a device: ask for the SIP login at every power-on
+        // on a device: ask for Wi-Fi, then the SIP login, at every power-on
         if ("1".equals(System.getenv("SOFTPHONE_SETUP"))) {
             setup[0] = new SetupScreens(scene, view[0], view[0].wheel, link::send);
+        }
+        Runnable afterWifi = () -> {
+            if (setup[0] != null) {
+                setup[0].start();
+            }
+            if (scene.getRoot() != view[0] && setup[0] == null) {
+                scene.setRoot(view[0]);
+                view[0].wheel.requestFocus();
+            }
+        };
+        String wifi = System.getenv("SOFTPHONE_WIFI");
+        if (wifi == null || wifi.isBlank()) {
+            afterWifi.run();
+        } else {
+            new WifiScreens(scene, afterWifi).start(List.of(wifi.trim().split("\\s+")));
         }
 
         link.start();

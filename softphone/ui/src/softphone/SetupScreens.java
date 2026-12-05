@@ -16,12 +16,18 @@ final class SetupScreens {
     private final Predicate<String> send;
     private SetupFlow.Question shown;
     private KeyboardView keyboard;
+    private boolean started = false;
 
     SetupScreens(Scene scene, Parent main, Node mainFocus, Predicate<String> send) {
         this.scene = scene;
         this.main = main;
         this.mainFocus = mainFocus;
         this.send = send;
+    }
+
+    /** Begin showing questions. Events given before this are remembered. */
+    void start() {
+        started = true;
         update();
     }
 
@@ -42,6 +48,9 @@ final class SetupScreens {
     }
 
     private void update() {
+        if (!started) {
+            return;
+        }
         Optional<SetupFlow.Question> question = flow.question();
         if (question.isEmpty()) {
             discard();
