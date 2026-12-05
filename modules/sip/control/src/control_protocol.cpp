@@ -11,19 +11,57 @@ bool is_control(char c) {
     return b < 0x20 || b == 0x7F;
 }
 
+bool valid_username(std::string_view user) {
+    if (user.empty() || user.size() > kMaxCredential) return false;
+    for (char c : user) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool generated_password(std::string_view p) {
+    if (p.size() < 8 || p.size() > kMaxCredential) return false;
+    for (char c : p) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+            return false;
+    }
+    return true;
+}
+
+bool valid_name(std::string_view name) {
+    if (name.empty() || name.size() > kMaxName || name.front() == ' ' || name.back() == ' ')
+        return false;
+    for (char c : name) {
+        if (c < ' ' || c > '~' || c == '"' || c == '\\') return false;
+    }
+    return true;
+}
+
+std::optional<Command> parse_enrol(std::string_view rest) {
+    std::string_view word[3];
+    for (auto& w : word) {
+        const std::size_t space = rest.find(' ');
+        if (space == std::string_view::npos) return std::nullopt;
+        w = rest.substr(0, space);
+        rest.remove_prefix(space + 1);
+    }
+    if (!valid_username(word[0]) || !generated_password(word[1]) ||
+        !generated_password(word[2]) || !valid_name(rest)) {
+        return std::nullopt;
+    }
+    return Command{CommandType::Enrol, {}, std::string(word[0]), std::string(word[1]),
+                   std::string(word[2]), std::string(rest)};
+}
+
 std::optional<Command> parse_account(std::string_view rest) {
     const std::size_t space = rest.find(' ');
     if (space == std::string_view::npos) return std::nullopt;
     const std::string_view user = rest.substr(0, space);
     const std::string_view password = rest.substr(space + 1);
-    if (user.empty() || user.size() > kMaxCredential || password.empty() ||
-        password.size() > kMaxCredential) {
+    if (!valid_username(user) || password.empty() || password.size() > kMaxCredential) {
         return std::nullopt;
-    }
-    for (char c : user) {
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-';
-        if (!ok) return std::nullopt;
     }
     for (char c : password) {
         if (c < ' ' || c > '~') return std::nullopt;
@@ -39,6 +77,12 @@ std::optional<Command> parse_command(std::string_view line) {
     }
     if (line.substr(0, 8) == "ACCOUNT ") {
         return parse_account(line.substr(8));
+    }
+    if (line.substr(0, 6) == "ENROL ") {
+        return parse_enrol(line.substr(6));
+    }
+    if (line == "CONFIRMED") {
+        return Command{CommandType::Confirmed};
     }
     if (line == "QUIT") {
         return Command{CommandType::Quit, {}};
@@ -79,9 +123,13 @@ std::string format_event(const Event& event) {
         case EventType::Error:
             result = "ERROR ";
             break;
+        case EventType::Device:
+            result = "DEVICE ";
+            break;
     }
 
-    if (event.type == EventType::Ended || event.type == EventType::Error) {
+    if (event.type == EventType::Ended || event.type == EventType::Error ||
+        event.type == EventType::Device) {
         std::string text = event.text;
         if (text.empty()) {
             text = "unknown";

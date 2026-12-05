@@ -17,6 +17,8 @@
 
 #include <cerrno>
 #include <chrono>
+#include <map>
+#include <optional>
 
 namespace sip::client {
 
@@ -46,6 +48,13 @@ void use_account(Config& config, const std::string& user, const std::string& pas
     config.registrar = with_user(config.registrar, user);
 }
 
+// What an enrolled device keeps besides its SIP login.
+struct Device {
+    std::string name;
+    std::string list_password;  // never log it
+    bool confirmed = false;     // the enrolment server knows we have these
+};
+
 }  // namespace
 
 struct ControlSession {
@@ -68,6 +77,8 @@ struct ControlSession {
     bool has_account = true;  // false: nothing to register with yet
     bool trying_account = false;  // an ACCOUNT awaits the registrar's answer
     Config previous;  // to go back to if it is refused
+    std::optional<Device> device;  // saved with the account
+    std::optional<Device> new_device;  // goes with the account being tried
     bool had_account = false;
     bool quitting = false;
     bool output_failed = false;
@@ -148,7 +159,49 @@ struct ControlSession {
         const auto password = saved.find("password");
         if (user != saved.end() && password != saved.end() && !user->second.empty())
             use_account(impl->config, user->second, password->second);
+        const auto name = saved.find("name");
+        const auto list = saved.find("list_password");
+        if (user != saved.end() && password != saved.end() && name != saved.end() &&
+            list != saved.end()) {
+            const auto confirmed = saved.find("confirmed");
+            device = Device{name->second, list->second,
+                            confirmed != saved.end() && confirmed->second == "yes"};
+        }
         has_account = !impl->config.username.empty() && !impl->config.password.empty();
+    }
+
+    bool save_account(const std::optional<Device>& with) {
+        std::map<std::string, std::string> values = {{"username", impl->config.username},
+                                                     {"password", impl->config.password}};
+        if (with) {
+            values["name"] = with->name;
+            values["list_password"] = with->list_password;
+            values["confirmed"] = with->confirmed ? "yes" : "no";
+        }
+        return framework::lua_file::write_table(impl->config.account_file, "account", values);
+    }
+
+    // The SIP password goes out only while the server still has to be told.
+    void report_device() {
+        if (!device) return;
+        emit(ctl::EventType::Device,
+             device->list_password + " " + (device->confirmed ? "-" : impl->config.password) +
+                 " " + device->name);
+    }
+
+    void confirmed() {
+        if (!device || trying_account) {
+            error("no device to confirm");
+            return;
+        }
+        Device now = *device;
+        now.confirmed = true;
+        if (!save_account(now)) {
+            error("cannot save the account");
+            return;
+        }
+        device = now;
+        report_device();
     }
 
     // A new registration handle, so nothing of the old login is reused. False
@@ -164,7 +217,8 @@ struct ControlSession {
         return true;
     }
 
-    void change_account(const std::string& user, const std::string& password) {
+    void change_account(const std::string& user, const std::string& password,
+                        std::optional<Device> with = std::nullopt) {
         if (impl->config.account_file.empty()) {
             error("no account file configured");
         } else if (call != Call::Idle) {
@@ -174,6 +228,7 @@ struct ControlSession {
         } else {
             previous = impl->config;
             had_account = has_account;
+            new_device = std::move(with);
             use_account(impl->config, user, password);
             has_account = true;
             trying_account = true;
@@ -185,12 +240,12 @@ struct ControlSession {
     void account_answer(int status) {
         trying_account = false;
         if (status < 300) {
-            if (!framework::lua_file::write_table(
-                    impl->config.account_file, "account",
-                    {{"username", impl->config.username}, {"password", impl->config.password}}))
-                error("cannot save the account");
+            const bool saved = save_account(new_device);
+            if (saved) device = new_device;
+            else error("cannot save the account");
             registered = true;
             emit(ctl::EventType::Registered);
+            if (saved) report_device();
             return;
         }
         SIP_LOG_WARNING("sip", "new account refused (%d)", status);
@@ -261,6 +316,11 @@ struct ControlSession {
             case ctl::CommandType::Account:
                 change_account(parsed->username, parsed->password);
                 break;
+            case ctl::CommandType::Enrol:
+                change_account(parsed->username, parsed->password,
+                               Device{parsed->name, parsed->list_password, false});
+                break;
+            case ctl::CommandType::Confirmed: confirmed(); break;
         }
     }
 
@@ -447,6 +507,7 @@ bool SipClient::control(int in_fd, int out_fd, int stop_fd) {
     session.next_register = Clock::now() + session.refresh;
     impl_->control = &session;
     session.load_account();
+    session.report_device();
     if (session.has_account)
         send_register(impl_.get());
     else

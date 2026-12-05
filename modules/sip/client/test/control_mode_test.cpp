@@ -588,6 +588,65 @@ void test_saved_account() {
     CHECK(peer.registered_from().find("sip:grace@") != std::string::npos);
 }
 
+const char* const kEnrol = "ENROL 10000000a1b2c3d4 sipPass123 listPass456 Front desk";
+
+Script needs(const std::string& password) {
+    Script script;
+    script.password = password;
+    return script;
+}
+
+// A new device: its logins and name are saved together, once registered.
+void test_enrolled_device() {
+    AccountDir account;
+    Peer peer(needs("sipPass123"));
+    {
+        Client client(peer, "", 200ms, 400ms, account.file);
+        CHECK_EQ(client.event(), "NEED_ACCOUNT");
+        client.send("CONFIRMED");
+        CHECK_EQ(client.event(), "ERROR no device to confirm");
+        client.send(kEnrol);
+        CHECK_EQ(client.event(), "REGISTERED");
+        CHECK_EQ(client.event(), "DEVICE listPass456 sipPass123 Front desk");
+        CHECK(account.saved() == (Account{{"username", "10000000a1b2c3d4"},
+                                          {"password", "sipPass123"},
+                                          {"list_password", "listPass456"},
+                                          {"name", "Front desk"},
+                                          {"confirmed", "no"}}));
+    }
+    {  // power cut before the server was told: it must still be possible
+        Client client(peer, "", 200ms, 400ms, account.file);
+        CHECK_EQ(client.event(), "DEVICE listPass456 sipPass123 Front desk");
+        CHECK_EQ(client.event(), "REGISTERED");
+        client.send("CONFIRMED");
+        CHECK_EQ(client.event(), "DEVICE listPass456 - Front desk");
+        CHECK(account.saved().at("confirmed") == "yes");
+        CHECK(account.saved().at("password") == "sipPass123");
+    }
+    Client client(peer, "", 200ms, 400ms, account.file);
+    // confirmed: the SIP password is not sent out again
+    CHECK_EQ(client.event(), "DEVICE listPass456 - Front desk");
+    CHECK_EQ(client.event(), "REGISTERED");
+
+    // a refused new enrolment keeps the old device
+    client.send("ENROL 10000000a1b2c3d4 wrongPass9 otherList9 Hall");
+    CHECK_EQ(client.event(), "REGISTER_FAILED 401");
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK(account.saved().at("name") == "Front desk");
+    CHECK(account.saved().at("list_password") == "listPass456");
+
+    // an account set by hand is not a device any more
+    Peer other(needs_login());
+    Client by_hand(other, "", 200ms, 400ms, account.file);
+    CHECK_EQ(by_hand.event(), "DEVICE listPass456 - Front desk");
+    CHECK_EQ(by_hand.event(), "REGISTER_FAILED 401");
+    by_hand.send("ACCOUNT carol right pass");
+    CHECK_EQ(by_hand.event(), "REGISTERED");
+    CHECK(account.saved() == (Account{{"username", "carol"}, {"password", "right pass"}}));
+    by_hand.send("CONFIRMED");
+    CHECK_EQ(by_hand.event(), "ERROR no device to confirm");
+}
+
 void test_unusable_account_file() {
     AccountDir account;
     if (std::FILE* f = std::fopen(account.file.c_str(), "w")) {
@@ -620,6 +679,8 @@ void test_account_password_not_logged() {
         CHECK_EQ(client.event(), "REGISTERED");
         client.send("ACCOUNT bad@user another-secret");  // rejected line
         CHECK_EQ(client.event(), "ERROR unknown command");
+        client.send("ENROL carol enrolSecret1 listSecret2 Hall");
+        CHECK_EQ(client.event(), "REGISTER_FAILED 401");
     }
     std::fflush(stderr);
     ::dup2(saved, STDERR_FILENO);
@@ -633,7 +694,8 @@ void test_account_password_not_logged() {
     ::unlink(path);
     logging::set_level("sip", previous);
     CHECK(log.find("SIP OUT text=REGISTER") != std::string::npos);  // it was logging
-    for (const char* secret : {"right pass", "wrong-secret", "another-secret"})
+    for (const char* secret : {"right pass", "wrong-secret", "another-secret",
+                               "enrolSecret1", "listSecret2"})
         CHECK(log.find(secret) == std::string::npos);
 }
 
@@ -717,6 +779,7 @@ int main() {
     test_challenged_call();
     test_first_account();
     test_saved_account();
+    test_enrolled_device();
     test_unusable_account_file();
     test_account_without_a_file();
     test_account_password_not_logged();

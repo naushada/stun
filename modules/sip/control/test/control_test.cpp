@@ -63,6 +63,32 @@ void test_account_command() {
     }
 }
 
+void test_enrol_commands() {
+    auto c = parse_command("ENROL 10000000a1b2c3d4 sipPass123 listPass456 Front desk (2)");
+    CHECK(c && c->type == CommandType::Enrol && c->username == "10000000a1b2c3d4");
+    CHECK(c && c->password == "sipPass123" && c->list_password == "listPass456");
+    CHECK(c && c->name == "Front desk (2)");
+    CHECK(parse_command("ENROL u abcdefgh ABCDEFGH x"));
+    CHECK(parse_command("ENROL u " + std::string(64, 'a') + " " + std::string(64, 'b') + " " +
+                        std::string(32, 'n')));
+    c = parse_command("CONFIRMED");
+    CHECK(c && c->type == CommandType::Confirmed);
+
+    const std::string bad[] = {
+        "ENROL", "ENROL ", "ENROL u", "ENROL u abcdefgh", "ENROL u abcdefgh ABCDEFGH",
+        "ENROL u abcdefgh ABCDEFGH ", "ENROL u short ABCDEFGH n", "ENROL u abcdefgh short n",
+        "ENROL u abc:efgh ABCDEFGH n", "ENROL u abcdefgh ABC EFGH", "ENROL u@h abcdefgh ABCDEFGH n",
+        "ENROL u  abcdefgh ABCDEFGH n", "ENROL u abcdefgh ABCDEFGH  n",
+        "ENROL u abcdefgh ABCDEFGH n ", "ENROL u abcdefgh ABCDEFGH a\"b",
+        "ENROL u abcdefgh ABCDEFGH a\\b", "ENROL u abcdefgh ABCDEFGH a\tb",
+        "ENROL u abcdefgh ABCDEFGH " + std::string(33, 'n'),
+        "ENROL u " + std::string(65, 'a') + " ABCDEFGH n", "CONFIRMED ", "CONFIRMED x"};
+    for (const std::string& line : bad) {
+        if (parse_command(line)) std::printf("accepted: [%s]\n", line.c_str());
+        CHECK(!parse_command(line));
+    }
+}
+
 void test_command_length() {
     const std::string ok = "CALL sip:" + std::string(kMaxLine - 9, 'a');
     CHECK(ok.size() == kMaxLine);
@@ -76,6 +102,8 @@ void test_events() {
     CHECK(format_event({EventType::Ringing, 0, ""}) == "RINGING\n");
     CHECK(format_event({EventType::Connected, 0, ""}) == "CONNECTED\n");
     CHECK(format_event({EventType::NeedAccount, 0, "x"}) == "NEED_ACCOUNT\n");
+    CHECK(format_event({EventType::Device, 0, "listPass456 - Front desk"}) ==
+          "DEVICE listPass456 - Front desk\n");
     CHECK(format_event({EventType::Ended, 0, "peer hung up"}) == "ENDED peer hung up\n");
     CHECK(format_event({EventType::Error, 0, "no microphone"}) == "ERROR no microphone\n");
     // fields that do not belong to the event type are ignored
@@ -148,6 +176,7 @@ int main() {
     test_valid_commands();
     test_invalid_commands();
     test_account_command();
+    test_enrol_commands();
     test_command_length();
     test_events();
     test_event_text_is_one_line();

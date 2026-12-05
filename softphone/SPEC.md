@@ -81,6 +81,8 @@ UTF-8, one message per line, words separated by one space.
 | `CALL <sip-uri>` | Call the peer |
 | `HANGUP` | End or cancel the current call |
 | `ACCOUNT <username> <password>` | Try this SIP login; keep it if registration succeeds |
+| `ENROL <username> <password> <list-password> <name>` | As `ACCOUNT`, and save the enrolled device's list login and name with it ([enrolment](ENROLLMENT.md)) |
+| `CONFIRMED` | The enrolment server has been told the device has its logins |
 | `QUIT` | Hang up, unregister and exit |
 
 | C++ to Java | Meaning |
@@ -92,6 +94,7 @@ UTF-8, one message per line, words separated by one space.
 | `ENDED <reason>` | The call finished, failed or was cancelled |
 | `ERROR <text>` | For example: no microphone, unknown command |
 | `NEED_ACCOUNT` | No usable login is saved: send `ACCOUNT` |
+| `DEVICE <list-password> <sip-password or -> <name>` | At startup and after `ENROL`, for an enrolled device. The SIP password is given only until `CONFIRMED`. Never log this line |
 
 `<text>` and `<reason>` run to the end of the line.
 
