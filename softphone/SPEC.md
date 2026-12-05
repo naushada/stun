@@ -244,6 +244,10 @@ UI ──pipes──▶ wifi-helper ──control socket──▶ wpa_supplicant
   and "Skip Wi-Fi" (for a wired device).
 - With a saved network the list counts down 15 s and then uses it, also after a
   failed attempt, so a device left alone recovers once its network is back.
+- Enrolled devices (`SOFTPHONE_ENROL`) connect to the saved network without
+  asking. The list appears only if nothing is saved or the attempt fails.
+  Pressing the wheel on "Connecting to Wi-Fi" opens the list once that attempt
+  ends. A saved network that connects but has no internet is not detected.
 - First version: WPA2/WPA3 personal and open networks. No hidden or enterprise
   networks.
 - Unix socket I/O goes through a new `framework` wrapper.

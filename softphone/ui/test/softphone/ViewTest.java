@@ -291,6 +291,7 @@ public final class ViewTest {
                   case "$line" in
                     SCAN) echo NEED_NETWORK; echo "NETWORK 686f6d65 -40 secured"; echo SCAN_END ;;
                     CONNECT*) echo CONNECTED ;;
+                    USE_SAVED) sleep 1; echo CONNECTED ;;
                     QUIT) exit 0 ;;
                   esac
                 done
@@ -300,7 +301,7 @@ public final class ViewTest {
         onFx(() -> {
             scene[0] = new Scene(new javafx.scene.layout.VBox(), 480, 360);
             scene[0].getStylesheets().add(SoftphoneApp.class.getResource("softphone.css").toExternalForm());
-            new WifiScreens(scene[0], done::countDown)
+            new WifiScreens(scene[0], false, done::countDown)
                     .start(List.of("sh", script.toString(), log.toString()));
         });
         PeerWheel wheel = waitFor(scene, PeerWheel.class);
@@ -316,6 +317,26 @@ public final class ViewTest {
         }
         String sent = java.nio.file.Files.readString(log);
         check(sent.equals("SCAN\nCONNECT 686f6d65 password1\nQUIT\n"), "helper got " + sent);
+        // the saved network first: no list, unless the wheel is pressed
+        for (boolean press : new boolean[] {false, true}) {
+            java.nio.file.Files.writeString(log, "");
+            var over = new java.util.concurrent.CountDownLatch(1);
+            onFx(() -> new WifiScreens(scene[0], true, over::countDown)
+                    .start(List.of("sh", script.toString(), log.toString())));
+            if (press) {
+                onFx(() -> scene[0].getRoot().fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "",
+                        KeyCode.ENTER, false, false, false, false)));
+                waitFor(scene, PeerWheel.class);
+                check(over.getCount() == 1, "stays for a choice");
+            } else {
+                check(over.await(10, java.util.concurrent.TimeUnit.SECONDS), "straight on");
+            }
+            for (int i = 0; i < 100 && java.nio.file.Files.readString(log).lines().count() < 2; i++) {
+                Thread.sleep(50);
+            }
+            String got = java.nio.file.Files.readString(log);
+            check(got.equals(press ? "USE_SAVED\nSCAN\n" : "USE_SAVED\nQUIT\n"), "helper got " + got);
+        }
         java.nio.file.Files.delete(log);
         java.nio.file.Files.delete(script);
     }

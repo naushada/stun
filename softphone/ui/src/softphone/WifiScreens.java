@@ -8,7 +8,9 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.VBox;
@@ -21,7 +23,7 @@ import java.util.function.Predicate;
 
 /** Shows WifiFlow's steps in the window, then calls onDone once. JavaFX thread only. */
 final class WifiScreens {
-    private final WifiFlow flow = new WifiFlow();
+    private final WifiFlow flow;
     private final Scene scene;
     private final Runnable onDone;
     private Predicate<String> send = line -> false;
@@ -32,7 +34,9 @@ final class WifiScreens {
     private Label countdown = new Label();
     private boolean finished = false;
 
-    WifiScreens(Scene scene, Runnable onDone) {
+    /** @param savedFirst connect to the saved network without asking */
+    WifiScreens(Scene scene, boolean savedFirst, Runnable onDone) {
+        this.flow = savedFirst ? WifiFlow.savedFirst() : new WifiFlow();
         this.scene = scene;
         this.onDone = onDone;
         seconds.setCycleCount(Animation.INDEFINITE);
@@ -48,7 +52,7 @@ final class WifiScreens {
                     () -> Platform.runLater(this::closed));
             send = link::send;
             link.start();
-            send.test("SCAN");
+            send.test(flow.start());
             update();
         } catch (IOException e) {
             System.err.println("softphone: cannot start the Wi-Fi helper: " + e.getMessage());
@@ -57,7 +61,7 @@ final class WifiScreens {
     }
 
     private void event(String line) {
-        flow.event(line);
+        flow.event(line).ifPresent(send::test);
         update();
     }
 
@@ -104,6 +108,7 @@ final class WifiScreens {
             keyboard = null;
         }
         switch (view.kind()) {
+            case AUTO -> showAuto(view.title());
             case WAITING -> scene.setRoot(page(view.title()));
             case LIST -> showList(view);
             case PASSWORD -> {
@@ -129,6 +134,30 @@ final class WifiScreens {
         page.setPadding(new Insets(12));
         page.setAlignment(Pos.CENTER);
         return page;
+    }
+
+    private void showAuto(String title) {
+        VBox page = page(title);
+        Label hint = new Label("Press the wheel to choose another network");
+        hint.getStyleClass().add("hint");
+        page.getChildren().add(hint);
+        Runnable press = () -> {
+            flow.interrupt();
+            update();
+        };
+        page.addEventHandler(MouseEvent.MOUSE_CLICKED, e -> {
+            if (e.getButton() == MouseButton.MIDDLE) {
+                press.run();
+            }
+        });
+        page.addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+            if (e.getCode() == KeyCode.ENTER) {
+                press.run();
+            }
+        });
+        page.setFocusTraversable(true);
+        scene.setRoot(page);
+        page.requestFocus();
     }
 
     private void showList(WifiFlow.View view) {

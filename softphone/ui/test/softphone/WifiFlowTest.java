@@ -41,6 +41,49 @@ public final class WifiFlowTest {
         check(f.view().kind() == want, what + ": " + f.view());
     }
 
+    // enrolled devices: the saved network without a question
+    private static void savedFirst() {
+        check(new WifiFlow().start().equals("SCAN"), "asks by default");
+        WifiFlow f = WifiFlow.savedFirst();
+        check(f.start().equals("USE_SAVED"), "uses the saved network");
+        kind(f, WifiFlow.Kind.AUTO, "no list");
+        check(f.event("CONNECTED").isEmpty(), "nothing more");
+        kind(f, WifiFlow.Kind.DONE, "straight on");
+
+        // nothing saved (the helper says so at its start and again as the answer)
+        f = WifiFlow.savedFirst();
+        check(f.event("NEED_NETWORK").equals(Optional.of("SCAN")), "scans");
+        check(f.event("NEED_NETWORK").isEmpty(), "once");
+        f.event("NETWORK " + HOME + " -40 secured");
+        f.event("SCAN_END");
+        kind(f, WifiFlow.Kind.LIST, "list");
+        check(!labels(f).contains("Saved network"), "none offered " + labels(f));
+
+        // it fails: the list says why, and retries by its countdown
+        f = WifiFlow.savedFirst();
+        check(f.event("FAILED timeout").equals(Optional.of("SCAN")), "scans after failing");
+        f.event("SCAN_END");
+        check(f.view().title().equals("Could not connect: timeout") && f.view().seconds() == 15, "" + f.view());
+        check(f.expired().equals(Optional.of("USE_SAVED")), "retry");
+        check(f.event("FAILED timeout").isEmpty(), "from the list as before");
+        kind(f, WifiFlow.Kind.LIST, "list again");
+
+        // a press: the list, after the attempt
+        f = WifiFlow.savedFirst();
+        f.interrupt();
+        kind(f, WifiFlow.Kind.WAITING, "noted");
+        check(f.event("CONNECTED").equals(Optional.of("SCAN")), "then scans");
+        f.event("SCAN_END");
+        kind(f, WifiFlow.Kind.LIST, "list after a press");
+        f.choose("keep");
+        f.event("CONNECTED");
+        kind(f, WifiFlow.Kind.DONE, "kept");
+
+        f = WifiFlow.savedFirst();
+        f.event("ERROR no wifi service");
+        kind(f, WifiFlow.Kind.DONE, "no Wi-Fi here");
+    }
+
     public static void main(String[] args) {
         WifiFlow f = new WifiFlow();
         kind(f, WifiFlow.Kind.WAITING, "starts scanning");
@@ -110,6 +153,8 @@ public final class WifiFlowTest {
         f = listed(true);
         f.event("ERROR cannot save the network");
         kind(f, WifiFlow.Kind.LIST, "other errors change nothing");
+
+        savedFirst();
 
         if (failures > 0) System.exit(1);
         System.out.println("WifiFlow: all tests passed");

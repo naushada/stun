@@ -149,7 +149,7 @@ public final class SoftphoneApp extends Application {
         if (wifi == null || wifi.isBlank()) {
             afterWifi.run();
         } else {
-            new WifiScreens(scene, afterWifi).start(List.of(wifi.trim().split("\\s+")));
+            new WifiScreens(scene, enrolServer != null, afterWifi).start(List.of(wifi.trim().split("\\s+")));
         }
 
         link.start();

@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
  * commands. No screen code here; use from one thread.
  */
 public final class WifiFlow {
-    public enum Kind { WAITING, LIST, PASSWORD, DONE }
+    /** AUTO: connecting to the saved network unasked; a press may interrupt. */
+    public enum Kind { AUTO, WAITING, LIST, PASSWORD, DONE }
 
     /** @param seconds LIST only: before the saved network is used; 0 = no countdown */
     public record View(Kind kind, String title, List<Peer> items, int seconds) {
@@ -33,6 +34,39 @@ public final class WifiFlow {
     private String title = "Looking for Wi-Fi networks";
     private boolean saved = true;  // until the helper says otherwise
     private Found chosen;
+    private boolean unasked = false;  // trying the saved network by itself
+    private boolean wanted = false;   // a press asked for the list meanwhile
+    private String listTitle = "Choose a Wi-Fi network";  // after the next scan
+
+    /** Starts with a scan and the list: send "SCAN". */
+    public WifiFlow() {
+    }
+
+    private WifiFlow(boolean unasked) {
+        this.unasked = unasked;
+        kind = Kind.AUTO;
+        title = "Connecting to Wi-Fi";
+    }
+
+    /** Connects to the saved network without asking: send "USE_SAVED". The list
+     *  appears only if there is none, it fails, or interrupt() is called. */
+    public static WifiFlow savedFirst() {
+        return new WifiFlow(true);
+    }
+
+    /** The first command for the helper. */
+    public String start() {
+        return unasked ? "USE_SAVED" : "SCAN";
+    }
+
+    /** A press while connecting unasked: show the list once the attempt ends
+     *  (the helper cannot be interrupted). */
+    public void interrupt() {
+        if (kind == Kind.AUTO) {
+            wanted = true;
+            waiting("Opening the Wi-Fi list");
+        }
+    }
 
     public View view() {
         List<Peer> items = new ArrayList<>();
@@ -104,9 +138,10 @@ public final class WifiFlow {
         return choose(KEEP);
     }
 
-    public void event(String line) {
+    /** A line from the helper; may answer with a command for it. */
+    public Optional<String> event(String line) {
         if (kind == Kind.DONE) {
-            return;
+            return Optional.empty();
         }
         Matcher network = NETWORK.matcher(line);
         if (network.matches()) {
@@ -115,15 +150,35 @@ public final class WifiFlow {
             found.add(new Found(network.group(1), name, network.group(2).equals("open")));
         } else if (line.equals("NEED_NETWORK")) {
             saved = false;
+            if (unasked) {
+                return scanInstead("Choose a Wi-Fi network");
+            }
         } else if (line.equals("SCAN_END")) {
-            list("Choose a Wi-Fi network");
+            list(listTitle);
+            listTitle = "Choose a Wi-Fi network";
         } else if (line.equals("CONNECTED")) {
+            if (wanted) {
+                return scanInstead("Choose a Wi-Fi network");
+            }
             done();
         } else if (line.startsWith("FAILED ")) {
+            if (unasked) {
+                return scanInstead("Could not connect: " + line.substring(7));
+            }
             list("Could not connect: " + line.substring(7));
         } else if (line.equals("ERROR no wifi service")) {
             done();
         }
+        return Optional.empty();
+    }
+
+    private Optional<String> scanInstead(String then) {
+        unasked = false;
+        wanted = false;
+        listTitle = then;
+        found.clear();
+        waiting("Looking for Wi-Fi networks");
+        return Optional.of("SCAN");
     }
 
     /** The helper has gone: carry on without it. */

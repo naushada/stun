@@ -136,7 +136,7 @@ Changes to what exists:
 - Device records on the server: a Lua file.
 - Every device sees every other; groups later if needed.
 - The Wi-Fi screen is skipped while the saved network works. This replaces the
-  earlier "ask at every power-on" (§7b of SPEC.md); not built yet.
+  earlier "ask at every power-on" (§7b of SPEC.md); built, enrolled devices only.
 - Selling to others needs more than this design: backups of device records,
   updates in the field, privacy terms.
 
@@ -160,5 +160,5 @@ Changes to what exists:
    `PeerSource`).
 6. Device: setup screens. 6a the activation code screen (**built**; set
    `SOFTPHONE_ENROL`, see [spec](SPEC.md)); 6b skip the Wi-Fi screen while the
-   saved network works (not built).
+   saved network works (**built**).
 7. Try one real device end to end.
