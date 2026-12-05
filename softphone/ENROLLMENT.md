@@ -147,7 +147,9 @@ Changes to what exists:
 3. Enrolment logic: check a code, create the account, confirm. **Built**
    (`server/enrol/enrol.py`); the per-address limits and the list login come
    with task 4.
-4. Web endpoint with limits.
+4. Web endpoint with limits: 4a service on a local socket (**built**,
+   `server/enrol/service.py`); 4b web server and install; 4c a list login for
+   each device.
 5. Device: send the request, save the result.
 6. Device: setup screens.
 7. Try one real device end to end.
