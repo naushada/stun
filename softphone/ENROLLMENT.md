@@ -44,13 +44,19 @@ device ──HTTPS POST /enrol {serial, code}──▶ server
 server: checks them, makes passwords, creates the SIP account
 device ◀── {name, sip_password, list_user, list_password}
 device: registers; once registered, saves everything (owner only)
+device ──HTTPS POST /confirm {serial, sip_password}──▶ server: the code dies
 ```
 
 - The Pi has no battery clock: HTTPS fails until the time is set from the
   network, so the device waits for that.
 - The reply may be lost (power cut). The same serial and code may be sent
-  again until the device first registers, for at most 24 hours; each time new
-  passwords replace the old.
+  again until the device confirms, for at most 24 hours from its **first** use;
+  each time new passwords replace the old. A code that was never used does not
+  expire, so a boxed device still works months later.
+- The confirmation proves the device has the reply. The device repeats it until
+  the server answers.
+- Retries wait longer each time (5 s doubling to 5 min).
+- The device checks the code's form (10 allowed letters) before sending it.
 - The code is asked only once the network is up and the time is set, and only
   without a saved login (or after a refusal, §7).
 - The code screen has no countdown. A refused code says so and asks again at
@@ -67,8 +73,10 @@ saved password. No other screen. The SIP user name and password screens go.
 
 - HTTPS only, and the device checks the certificate.
 - The server stores only a hash of each code.
-- 5 wrong codes lock the serial until the admin re-opens it. Requests are also
-  limited per source address.
+- A serial is never locked: serials are visible to others, who could otherwise
+  lock out the owner. Requests are limited per source address, and after 5
+  wrong codes that address must wait before trying that serial again. The
+  number of possible codes (about 40 trillion) makes guessing impractical.
 - The answer to an unknown serial is the same as to a wrong code.
 - Codes and passwords are never logged.
 - A serial can be faked, so the code is the proof; the serial only ties the
@@ -87,8 +95,8 @@ Only a refusal (`401`/`403`) leads to that screen. With no network or no answer
 the device keeps its password and retries. With the production settings it may
 take up to 5 minutes to notice.
 
-Limit: someone holding the device can use its saved passwords until it is
-revoked.
+Limits: someone holding the device can use its saved passwords until it is
+revoked, and a call already in progress is not cut by revoking.
 
 ## 8. Server
 
@@ -101,8 +109,9 @@ device ──HTTPS──▶ Caddy (container) ──local socket──▶ enrolm
 The container can ask only "enrol this serial with this code". It cannot reach
 Kamailio. The service on the host does the checks and creates accounts.
 
-A record per device: serial, name, code hash, state (waiting, active, revoked,
-locked), failed attempts, dates.
+A record per device: serial, name, code hash, state (waiting, active, revoked),
+whether a SIP account exists, when the code was first used, last change. Counts
+of wrong attempts are kept in memory by the service, per address.
 
 Changes to what exists:
 
@@ -133,7 +142,8 @@ Changes to what exists:
 ## 11. Tasks, one at a time
 
 1. This design: **approved**.
-2. Admin tool: add, list, revoke, re-open.
+2. Admin tool: add, list, revoke, re-open. **Built** (`server/enrol`), not yet
+   tried on a server.
 3. Enrolment logic: check a code, create the account.
 4. Web endpoint with limits.
 5. Device: send the request, save the result.
