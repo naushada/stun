@@ -1,0 +1,129 @@
+# Peer list service
+
+Shows the softphone who is registered on the SIP server.
+
+```text
+VPS host                                        container
+kamctl ul show ──▶ peerlist.py ──▶ peers.txt ──▶ Caddy (HTTPS + login) ──▶ softphone
+```
+
+The container sees only `peers.txt`; it has no access to Kamailio. Status: the
+script is tested against sample output, and installed once on an Ubuntu VPS
+with a DuckDNS name: certificate obtained, login accepted, list served.
+
+Limits: everyone with the list login sees every registered user name. A client
+that vanishes without unregistering stays listed until its registration expires.
+
+## Get a host name (DuckDNS, free)
+
+1. Sign in at duckdns.org.
+2. Under **domains**, type a name and click **add domain**.
+3. In the new row, replace **current ip** with the VPS address and click
+   **update ip**.
+4. Check: `dig +short yourname.duckdns.org` prints the VPS address.
+
+Keep the account token private. A fixed address needs no updater script.
+
+## Install on the VPS
+
+Needs Python 3, Docker with the Compose plugin, ports 80 and 443 open, and a
+host name pointing at the server (for example a free `*.duckdns.org` name).
+Copy this directory to the VPS and run, inside it:
+
+```bash
+# 1. the script and its timer
+sudo install -D -m 755 peerlist.py /usr/local/lib/softphone-peers/peerlist.py
+sudo install -m 644 softphone-peers.service softphone-peers.timer /etc/systemd/system/
+echo 'PEERS_SIP_SERVER=VPS_IP:5080' | sudo tee /etc/softphone-peers.env
+sudo systemctl daemon-reload
+sudo systemctl start softphone-peers.service
+sudo systemctl enable --now softphone-peers.timer
+cat /var/lib/softphone-peers/peers.txt        # who is registered now
+
+# 2. the login: type a long random password, copy the hash it prints
+sudo docker run --rm -it caddy:2 caddy hash-password
+
+# 3. settings (keep the single quotes: the hash contains $ signs)
+cat > .env <<'END'
+PEERS_DOMAIN=yourname.duckdns.org
+PEERS_USER=softphone
+PEERS_PASSWORD_HASH='paste the hash here'
+END
+chmod 600 .env
+
+# 4. the web server
+sudo docker compose up -d
+sudo docker compose logs caddy                 # certificate obtained?
+sudo ufw allow 80/tcp && sudo ufw allow 443/tcp   # only if ufw is on
+```
+
+Use the address that devices register to as `VPS_IP`.
+
+Docker publishes ports 80 and 443 past `ufw`, so `ufw` rules do not close them:
+stop the container to close the service. A changed `.env` needs
+`sudo docker compose up -d` again.
+
+Check from another machine (it asks for the password):
+
+```bash
+curl -u softphone https://yourname.duckdns.org/peers.txt
+```
+
+## Keep the password
+
+The server stores only a hash. On the machine that uses the list, keep the
+password in a file only you can read, outside the repository (zsh):
+
+```bash
+mkdir -p ~/.sip && chmod 700 ~/.sip
+read -rs "P?peer list password: "; echo      # bash: read -rsp 'peer list password: ' P
+(umask 077; printf '%s\n' \
+  'SOFTPHONE_PEERS_URL=https://yourname.duckdns.org/peers.txt' \
+  'SOFTPHONE_PEERS_USER=softphone' \
+  "SOFTPHONE_PEERS_PASSWORD=$P" > ~/.sip/peers.env)
+unset P
+chmod 600 ~/.sip/peers.env
+```
+
+Check with it, without the password appearing in the process list (not for a
+password containing `"` or `\`):
+
+```bash
+printf 'user = "softphone:%s"\n' "$(sed -n 's/^SOFTPHONE_PEERS_PASSWORD=//p' ~/.sip/peers.env)" |
+  curl -i -K - https://yourname.duckdns.org/peers.txt
+```
+
+Lost it: make a new hash (step 2 above), put it in `.env`, run
+`sudo docker compose up -d`.
+
+## What you should see
+
+| Result of the check | Meaning |
+|---|---|
+| `200` and `sip:bob@VPS_IP:5080 bob` | Working, bob is registered |
+| `200` and nothing | Working, nobody is registered: `sudo kamctl ul show` shows `"Records": 0` |
+| `401` | Wrong user, password or hash (keep the single quotes in `.env`) |
+
+A client appears within about 20 s of registering and leaves as quickly when it
+quits normally.
+
+## On the softphone
+
+```bash
+SOFTPHONE_PEERS_URL=https://yourname.duckdns.org/peers.txt
+SOFTPHONE_PEERS_USER=softphone
+SOFTPHONE_PEERS_PASSWORD=...        # in the device's protected settings file
+SOFTPHONE_SELF=sip:alice@VPS_IP:5080   # leaves yourself out
+```
+
+## Problems
+
+- `sudo journalctl -u softphone-peers` shows why a list is empty.
+- To stop: `sudo docker compose down` and
+  `sudo systemctl disable --now softphone-peers.timer`.
+
+## Test
+
+```bash
+podman build server/peerlist
+```

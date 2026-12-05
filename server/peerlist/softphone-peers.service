@@ -1,0 +1,15 @@
+[Unit]
+Description=Write the softphone peer list from Kamailio
+After=kamailio.service
+
+[Service]
+Type=oneshot
+# PEERS_SIP_SERVER=host:port
+EnvironmentFile=/etc/softphone-peers.env
+# root: kamctl needs Kamailio's control pipe
+ExecStart=/usr/local/lib/softphone-peers/peerlist.py --server ${PEERS_SIP_SERVER}
+StateDirectory=softphone-peers
+StateDirectoryMode=0755
+ProtectSystem=full
+ProtectHome=yes
+NoNewPrivileges=yes

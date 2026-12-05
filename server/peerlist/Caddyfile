@@ -1,0 +1,16 @@
+# Serves the one file, over HTTPS, with a login. With a public host name Caddy
+# gets and renews the certificate itself.
+{$PEERS_DOMAIN} {
+	@list path /peers.txt
+	handle @list {
+		basic_auth {
+			{$PEERS_USER} {$PEERS_PASSWORD_HASH}
+		}
+		root * /srv
+		header Cache-Control no-store
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

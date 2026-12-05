@@ -55,6 +55,8 @@ see [launch.sh](docs/configuration.md#launchsh) for the arguments. All settings:
 - [Configuration reference](docs/configuration.md): every option, defaults and production setup
 - [docs/modules.md](docs/modules.md): what each module does and how.
 - [docs/kamailio-contabo-setup.md](docs/kamailio-contabo-setup.md): SIP server setup.
+- [server/peerlist/README.md](server/peerlist/README.md): the softphone's peer list service.
+- [docs/rpi-verification.md](docs/rpi-verification.md): checks to run on a Raspberry Pi.
 - [modules/sip/SPEC.md](modules/sip/SPEC.md), [modules/turn/SPEC.md](modules/turn/SPEC.md): designs.
 
 ## Layout

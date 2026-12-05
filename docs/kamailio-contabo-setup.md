@@ -361,3 +361,32 @@ which matches `--listen-ng`. The RTP port range must match the
 - [ ] (B) auth settings in the table above + `username`/`password` in client configs
 - [ ] (C) RTPEngine container + `nathelper`/`rtpengine` in config
 - [ ] (D) DNS A record + certbot + `tls.so` + SIPS
+
+---
+
+## Passwords: know which column is checked
+
+Before changing how passwords are stored, look at what the live server checks:
+
+```bash
+sudo grep -nE 'calculate_ha1|password_column' /etc/kamailio/kamailio.cfg
+```
+
+| Setting | The server checks |
+|---|---|
+| `calculate_ha1 0`, `password_column "ha1"` | the hash. Plain-text copies are not needed |
+| `calculate_ha1 1`, `password_column "password"` | the plain text. **Clearing it makes every login fail with `401`** |
+
+To stop storing plain text: first change the config to the first row, check it
+with `sudo kamailio -c -f /etc/kamailio/kamailio.cfg`, restart Kamailio, and see
+a client register. Only then set `STORE_PLAINTEXT_PW=0` in
+`/etc/kamailio/kamctlrc` and clear the column.
+
+Set a password without it reaching the shell history (no restart needed):
+
+```bash
+read -rsp 'New password: ' P; echo; sudo kamctl passwd alice@VPS_IP "$P"; unset P
+```
+
+Do not use `:` in a password: the current `sip-client` cannot log in with one.
+

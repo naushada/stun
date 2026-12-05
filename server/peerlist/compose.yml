@@ -1,0 +1,22 @@
+# The web server only. Settings come from .env beside this file (see README.md).
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PEERS_DOMAIN: ${PEERS_DOMAIN:?set it in .env}
+      PEERS_USER: ${PEERS_USER:?set it in .env}
+      PEERS_PASSWORD_HASH: ${PEERS_PASSWORD_HASH:?set it in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # the directory, not the file: the script replaces the file
+      - /var/lib/softphone-peers:/srv:ro
+      - caddy-data:/data        # certificates
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:
