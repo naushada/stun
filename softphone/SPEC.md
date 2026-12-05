@@ -132,7 +132,8 @@ print goes to stderr.
 - `ACCOUNT` answers with `REGISTERED` and saves the login, or with
   `REGISTER_FAILED` and goes back to the earlier one. It is refused during a
   call. A previous username stays registered on the server until it expires.
-- The UI does not use `ACCOUNT` or `NEED_ACCOUNT` yet.
+- With `SOFTPHONE_SETUP=1` the UI asks for the SIP username and password at
+  startup (§7b) and sends `ACCOUNT`. Without it, it only shows "No SIP account".
 - `CALL` is attempted even if registration failed.
 
 Still missing:
@@ -165,6 +166,7 @@ Still missing:
    | `SOFTPHONE_PEERS_USER`, `SOFTPHONE_PEERS_PASSWORD` | Basic login; needs `https` unless the server is on this machine |
    | `SOFTPHONE_PEERS_REFRESH` | Seconds between refreshes (default 30, at least 5) |
    | `SOFTPHONE_SELF` | Own SIP address, left out of the list |
+  | `SOFTPHONE_SETUP` | `1`: ask for the SIP login at startup. Use with `config/sip-device.lua` |
 
    A failed query is retried after 5 s, doubling to 5 minutes, and the old list
    stays; a refused login waits 5 minutes at once. A list that arrives during a
@@ -183,7 +185,11 @@ A small on-screen keyboard for occasional settings, driven by the wheel: roll
 along a strip of characters, press to choose one. The strip has its own
 Enter/Return key, which saves what was typed.
 
-## 7b. Setup at power-on (Decided, not built)
+## 7b. Setup at power-on
+
+*Built:* the SIP login screens, tried on a virtual display and a local server.
+*Not built:* the Wi-Fi screen. *Not done:* the entered user name does not set
+`SOFTPHONE_SELF`, so the peer list may include the device itself.
 
 At every power-on the softphone asks for the Wi-Fi details, then the SIP login.
 Whatever is not entered keeps the value supplied earlier.

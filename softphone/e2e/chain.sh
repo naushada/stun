@@ -36,7 +36,13 @@ return { from = "sip:$1@127.0.0.1", registrar = "sip:$1@127.0.0.1:5060",
   mic_device = "tone", speaker_device = "wav:/out/$1.wav", log_level = { sip = "debug" } }
 LUA
 }
-config alice 5090 > alice.lua
+# Alice has no account yet: it is entered on the setup screens.
+cat > alice.lua <<LUA
+return { from = "sip:127.0.0.1", registrar = "sip:127.0.0.1:5060",
+  account_file = "/tmp/account.lua",
+  local_url = "sip:0.0.0.0:5090", media_addr = "127.0.0.1", stun_enabled = false,
+  mic_device = "tone", speaker_device = "wav:/out/alice.wav", log_level = { sip = "debug" } }
+LUA
 config bob 5092 > bob.lua
 
 # the registrar, with the packaged default configuration (no authentication)
@@ -55,6 +61,7 @@ cp /ui/src/softphone/softphone.css ui/softphone/
 
 Xvfb :99 -screen 0 480x360x24 >/dev/null 2>&1 &
 export DISPLAY=:99
+export SOFTPHONE_SETUP=1
 sleep 3
 
 /app/build/softphone-launcher \
@@ -64,15 +71,32 @@ sleep 3
 launcher=$!
 
 shot() { import -window root "/out/$1.png"; }
-check "alice registered" 'await "SIP IN text=SIP/2.0 200" 20 /out/alice.log'
 check "peer list fetched" 'await "GET /peers.txt" 20 /out/web.log'
 sleep 3
 
-# Put the window at the origin, then use it as a person would: roll the wheel
-# one notch down to Bob and press it.
+# Put the window at the origin, then use it as a person would.
 win=$(xdotool search --name '^Softphone$' | head -1)
 xdotool windowmove "$win" 0 0
+xdotool windowfocus "$win"
 sleep 1
+
+# Setup: type each answer, roll the wheel up four notches to Enter and press.
+answer() {
+    xdotool type --delay 100 "$1"
+    xdotool mousemove 240 160 click --repeat 4 --delay 200 4
+    sleep 0.5
+    xdotool click 2
+    sleep 1
+}
+shot 0-setup
+answer alice
+answer wheelpass123
+check "alice registered after setup" 'await "SIP IN text=SIP/2.0 200" 20 /out/alice.log'
+check "login saved, owner only" '[ "$(stat -c %a /tmp/account.lua)" = 600 ] && grep -q alice /tmp/account.lua'
+check "password not in the log" '! grep -q wheelpass123 /out/alice.log'
+sleep 2
+
+# Roll the wheel one notch down to Bob and press it.
 shot 1-ready
 xdotool mousemove 240 160 click 5
 sleep 1

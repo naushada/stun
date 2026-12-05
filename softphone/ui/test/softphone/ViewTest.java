@@ -243,6 +243,42 @@ public final class ViewTest {
         check(done.equals(List.of("(keep)")), "empty entry " + done);
     }
 
+    private static void type(javafx.scene.Parent screen, String text) {
+        for (char c : text.toCharArray()) {
+            on(screen, KeyCode.A, String.valueOf(c));
+        }
+        KeyboardView keyboard = (KeyboardView) screen;
+        for (int i = 0; i < 100 && !keyboard.selectedLabel().equals(KeyboardModel.ENTER); i++) {
+            on(screen, KeyCode.DOWN, "");
+        }
+        on(screen, KeyCode.ENTER, "");  // the press that saves
+    }
+
+    // The setup screens take over the window and give it back.
+    private static void setupScreens() {
+        List<String> sent = new ArrayList<>();
+        SoftphoneView main = new SoftphoneView(sent::add);
+        Scene scene = new Scene(main, 480, 360);
+        Stage stage = new Stage();
+        stage.setScene(scene);
+        stage.show();
+        SetupScreens setup = new SetupScreens(scene, main, main.wheel, sent::add);
+        check(scene.getRoot() instanceof KeyboardView, "starts with setup");
+        setup.event(event(Event.Type.NEED_ACCOUNT));
+        check(!((KeyboardView) scene.getRoot()).countdown.isVisible(), "no countdown with nothing saved");
+        type(scene.getRoot(), "alice");
+        type(scene.getRoot(), "secret");
+        check(sent.equals(List.of("ACCOUNT alice secret")), "sent " + sent.size());
+        check(scene.getRoot() == main, "back to the main screen");
+        setup.event(new Event(Event.Type.REGISTER_FAILED, 401, ""));
+        check(scene.getRoot() instanceof KeyboardView, "asks again when refused");
+        type(scene.getRoot(), "alice");
+        type(scene.getRoot(), "better");
+        setup.event(event(Event.Type.REGISTERED));
+        check(scene.getRoot() == main && sent.size() == 2, "accepted");
+        stage.close();
+    }
+
     private static String chosen(SoftphoneView v) {
         return v.wheel.selected().map(Peer::name).orElse("-");
     }
@@ -339,6 +375,7 @@ public final class ViewTest {
                 thumbWheel();
                 refreshing();
                 keyboard();
+                setupScreens();
             } catch (Throwable t) {
                 t.printStackTrace();
                 failures++;

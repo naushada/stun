@@ -107,6 +107,12 @@ public final class KeyboardView extends VBox {
         show();
     }
 
+    /** The screen is being taken away: it will not call back any more. */
+    void close() {
+        finished = true;
+        seconds.stop();
+    }
+
     String selectedLabel() {
         return model.at(0).label();
     }

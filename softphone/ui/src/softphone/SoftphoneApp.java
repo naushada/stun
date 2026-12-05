@@ -17,7 +17,8 @@ import java.util.List;
  * commands leave on stdout. The peer list URL is the first argument, or
  * SOFTPHONE_PEERS_URL. Optional: SOFTPHONE_PEERS_USER and
  * SOFTPHONE_PEERS_PASSWORD (login), SOFTPHONE_PEERS_REFRESH (seconds) and
- * SOFTPHONE_SELF (own SIP address, left out of the list).
+ * SOFTPHONE_SELF (own SIP address, left out of the list), SOFTPHONE_SETUP=1
+ * (ask for the SIP login at startup; the client needs account_file).
  */
 public final class SoftphoneApp extends Application {
     private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(5);
@@ -44,15 +45,26 @@ public final class SoftphoneApp extends Application {
         System.setOut(System.err);
 
         SoftphoneView[] view = new SoftphoneView[1];
+        SetupScreens[] setup = new SetupScreens[1];
         link = new ClientLink(new FileInputStream(FileDescriptor.in), commands, new ClientLink.Listener() {
             @Override
             public void onEvent(Event event) {
-                Platform.runLater(() -> view[0].apply(event));
+                Platform.runLater(() -> {
+                    view[0].apply(event);
+                    if (setup[0] != null) {
+                        setup[0].event(event);
+                    }
+                });
             }
 
             @Override
             public void onClosed() {
-                Platform.runLater(() -> view[0].clientGone());
+                Platform.runLater(() -> {
+                    view[0].clientGone();
+                    if (setup[0] != null) {
+                        setup[0].clientGone();
+                    }
+                });
             }
         });
         view[0] = new SoftphoneView(link::send);
@@ -65,6 +77,10 @@ public final class SoftphoneApp extends Application {
         stage.setMinHeight(360);
         stage.show();
         view[0].wheel.requestFocus();
+        // on a device: ask for the SIP login at every power-on
+        if ("1".equals(System.getenv("SOFTPHONE_SETUP"))) {
+            setup[0] = new SetupScreens(scene, view[0], view[0].wheel, link::send);
+        }
 
         link.start();
         Thread loader = new Thread(() -> loadPeers(view[0]), "peer-list");

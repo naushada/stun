@@ -15,7 +15,7 @@ public final class EventParser {
     /** One line without its newline. */
     public static Optional<Event> parse(String line) {
         switch (line) {
-            case "REGISTERED", "RINGING", "CONNECTED":
+            case "REGISTERED", "RINGING", "CONNECTED", "NEED_ACCOUNT":
                 return Optional.of(new Event(Event.Type.valueOf(line), 0, ""));
             default:
         }

@@ -47,7 +47,7 @@ add_subdirectory(softphone/launcher)
 include(GNUInstallDirs)
 install(TARGETS softphone-launcher sip-client stun-client stun-server turn-server
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES config/sip-prod.lua config/turn-prod.lua
+install(FILES config/sip-prod.lua config/sip-device.lua config/turn-prod.lua
         DESTINATION ${CMAKE_INSTALL_DATADIR}/stun/config)
 
 add_test(NAME install-layout

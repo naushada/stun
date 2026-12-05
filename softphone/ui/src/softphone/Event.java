@@ -8,5 +8,5 @@ package softphone;
  * @param text the text for ENDED and ERROR, otherwise ""
  */
 public record Event(Type type, int code, String text) {
-    public enum Type { REGISTERED, REGISTER_FAILED, RINGING, CONNECTED, ENDED, ERROR }
+    public enum Type { REGISTERED, REGISTER_FAILED, RINGING, CONNECTED, ENDED, ERROR, NEED_ACCOUNT }
 }

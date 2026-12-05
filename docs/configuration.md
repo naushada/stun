@@ -85,7 +85,7 @@ cmake --install build --prefix /usr/local   # DESTDIR=... for packaging
 | Installed | Path under the prefix |
 |---|---|
 | `sip-client`, `stun-client`, `stun-server`, `turn-server` | `bin/` |
-| `sip-prod.lua`, `turn-prod.lua` | `share/stun/config/` |
+| `sip-prod.lua`, `sip-device.lua`, `turn-prod.lua` | `share/stun/config/` |
 
 The installed `sip-client` looks for `sip.lua` in the current directory: pass
 `-c <path>` for any other config.

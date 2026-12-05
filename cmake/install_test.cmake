@@ -15,6 +15,7 @@ set(expected
     bin/stun-server
     bin/turn-server
     share/stun/config/sip-prod.lua
+    share/stun/config/sip-device.lua
     share/stun/config/turn-prod.lua)
 file(GLOB_RECURSE installed RELATIVE "${prefix}" "${prefix}/*")
 list(SORT installed)

@@ -21,6 +21,8 @@ public final class EventParserTest {
     public static void main(String[] args) {
         check("REGISTERED", event(Event.Type.REGISTERED));
         check("RINGING", event(Event.Type.RINGING));
+        check("NEED_ACCOUNT", event(Event.Type.NEED_ACCOUNT));
+        check("NEED_ACCOUNT x", null);
         check("CONNECTED", event(Event.Type.CONNECTED));
         check("REGISTER_FAILED 503", new Event(Event.Type.REGISTER_FAILED, 503, ""));
         check("ENDED peer hung up", new Event(Event.Type.ENDED, 0, "peer hung up"));

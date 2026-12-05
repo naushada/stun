@@ -106,6 +106,11 @@ public final class CallModelTest {
         }
         state(m, CallModel.State.IDLE, true, false, "Ready", "after bad uris");
 
+        // no login saved yet
+        m = registered();
+        m.apply(event(Event.Type.NEED_ACCOUNT));
+        state(m, CallModel.State.IDLE, false, false, "No SIP account", "no account");
+
         // the client process is gone
         m = registered();
         m.call("sip:bob@h");
