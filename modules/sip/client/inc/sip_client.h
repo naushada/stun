@@ -31,6 +31,9 @@ struct Config {
     // maximum. 401/403/407 wait the maximum at once.
     int register_retry_ms = 5000;
     int register_retry_max_ms = 300000;
+    // Control mode: where ACCOUNT saves the login. A saved one replaces
+    // username/password and the user in from/registrar. Empty = no ACCOUNT.
+    std::string account_file;
     bool log_hex = false; // add each SIP message's exact bytes to the debug log
 };
 

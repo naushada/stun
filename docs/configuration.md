@@ -125,6 +125,7 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `register_refresh_ms` | number | `3600000` | `serve`, `control`: requested lifetime (sent in seconds); re-registers at 80% of it |
 | `register_retry_ms` | number | `5000` | `control`: first wait after a failed REGISTER, then doubled |
 | `register_retry_max_ms` | number | `300000` | `control`: longest wait; used at once after 401, 403 or 407 |
+| `account_file` | string | `""` | `control`: Lua file where `ACCOUNT` saves the SIP login (owner-readable only). A saved login replaces `username`, `password` and the user in `from` and `registrar` |
 
 ### Media
 

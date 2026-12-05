@@ -75,6 +75,7 @@ void test_events() {
     CHECK(format_event({EventType::RegisterFailed, 503, ""}) == "REGISTER_FAILED 503\n");
     CHECK(format_event({EventType::Ringing, 0, ""}) == "RINGING\n");
     CHECK(format_event({EventType::Connected, 0, ""}) == "CONNECTED\n");
+    CHECK(format_event({EventType::NeedAccount, 0, "x"}) == "NEED_ACCOUNT\n");
     CHECK(format_event({EventType::Ended, 0, "peer hung up"}) == "ENDED peer hung up\n");
     CHECK(format_event({EventType::Error, 0, "no microphone"}) == "ERROR no microphone\n");
     // fields that do not belong to the event type are ignored

@@ -3,6 +3,7 @@
 // the commands, so there is no locking.
 
 #include "control_protocol.h"
+#include "lua_config.h"
 #include "sdp.h"
 #include "sip_client_impl.h"
 
@@ -29,6 +30,22 @@ namespace {
 constexpr auto kHangupWait = std::chrono::seconds(2);
 constexpr int kStepMs = 50;  // how often deadlines are looked at
 
+// "sip:host" or "sip:old@host" with `user` as the user.
+std::string with_user(const std::string& uri, const std::string& user) {
+    const std::size_t colon = uri.find(':');
+    if (colon == std::string::npos) return uri;
+    const std::size_t at = uri.find('@', colon);
+    return uri.substr(0, colon + 1) + user + "@" +
+           uri.substr((at == std::string::npos ? colon : at) + 1);
+}
+
+void use_account(Config& config, const std::string& user, const std::string& password) {
+    config.username = user;
+    config.password = password;
+    config.from = with_user(config.from, user);
+    config.registrar = with_user(config.registrar, user);
+}
+
 }  // namespace
 
 struct ControlSession {
@@ -48,6 +65,10 @@ struct ControlSession {
     Clock::time_point end_deadline;
     bool ringing = false;
     bool registered = false;
+    bool has_account = true;  // false: nothing to register with yet
+    bool trying_account = false;  // an ACCOUNT awaits the registrar's answer
+    Config previous;  // to go back to if it is refused
+    bool had_account = false;
     bool quitting = false;
     bool output_failed = false;
     std::chrono::milliseconds refresh{0};
@@ -117,7 +138,79 @@ struct ControlSession {
         hangup();
     }
 
+    void load_account() {
+        if (impl->config.account_file.empty()) return;
+        framework::LuaConfig file;
+        if (!file.load_file(impl->config.account_file))
+            SIP_LOG_WARNING("sip", "cannot read the saved account");
+        const auto saved = file.string_table("account");
+        const auto user = saved.find("username");
+        const auto password = saved.find("password");
+        if (user != saved.end() && password != saved.end() && !user->second.empty())
+            use_account(impl->config, user->second, password->second);
+        has_account = !impl->config.username.empty() && !impl->config.password.empty();
+    }
+
+    // A new registration handle, so nothing of the old login is reused. False
+    // if it cannot be made.
+    bool register_afresh() {
+        if (impl->handle) nua_handle_destroy(impl->handle);
+        impl->handle = nua_handle(impl->nua, nullptr, TAG_NULL());
+        if (!impl->handle) return false;
+        registered = false;
+        retry_delay = std::chrono::milliseconds(0);
+        next_register = Clock::now() + refresh;
+        send_register(impl);
+        return true;
+    }
+
+    void change_account(const std::string& user, const std::string& password) {
+        if (impl->config.account_file.empty()) {
+            error("no account file configured");
+        } else if (call != Call::Idle) {
+            error("cannot change the account during a call");
+        } else if (trying_account) {
+            error("account change in progress");
+        } else {
+            previous = impl->config;
+            had_account = has_account;
+            use_account(impl->config, user, password);
+            has_account = true;
+            trying_account = true;
+            if (!register_afresh()) error("cannot register");
+        }
+    }
+
+    // The registrar has answered for a new account: keep it or go back.
+    void account_answer(int status) {
+        trying_account = false;
+        if (status < 300) {
+            if (!framework::lua_file::write_table(
+                    impl->config.account_file, "account",
+                    {{"username", impl->config.username}, {"password", impl->config.password}}))
+                error("cannot save the account");
+            registered = true;
+            emit(ctl::EventType::Registered);
+            return;
+        }
+        SIP_LOG_WARNING("sip", "new account refused (%d)", status);
+        impl->config = previous;
+        has_account = had_account;
+        emit(ctl::EventType::RegisterFailed, "", status);
+        if (has_account) {
+            register_afresh();
+        } else {
+            nua_handle_destroy(impl->handle);
+            impl->handle = nua_handle(impl->nua, nullptr, TAG_NULL());
+            emit(ctl::EventType::NeedAccount);
+        }
+    }
+
     void start_call(const std::string& to) {
+        if (!has_account) {
+            error("no account");
+            return;
+        }
         if (call != Call::Idle) {
             error("already in a call");
             return;
@@ -166,7 +259,7 @@ struct ControlSession {
                 break;
             case ctl::CommandType::Quit: quit(); break;
             case ctl::CommandType::Account:
-                error("account setup is not supported yet");
+                change_account(parsed->username, parsed->password);
                 break;
         }
     }
@@ -185,6 +278,10 @@ struct ControlSession {
 
     void on_register(int status) {
         if (status < 200) return;
+        if (trying_account) {
+            account_answer(status);
+            return;
+        }
         if (status < 300) {
             if (!registered) emit(ctl::EventType::Registered);
             registered = true;
@@ -292,7 +389,7 @@ bool control_event(SipClientImpl* impl, nua_event_t event, int status,
     const bool current = nh && nh == impl->call_handle;
 
     if (event == nua_r_register) {
-        session.on_register(status);
+        if (nh == impl->handle) session.on_register(status);  // not a replaced one
     } else if (event == nua_i_invite) {
         if (current) {  // re-INVITE within our call (session refresh)
             nua_respond(nh, SIP_200_OK, SIPTAG_CONTENT_TYPE_STR("application/sdp"),
@@ -349,11 +446,16 @@ bool SipClient::control(int in_fd, int out_fd, int stop_fd) {
         std::max<long long>(1, static_cast<long long>(impl_->config.register_refresh_ms) * 4 / 5));
     session.next_register = Clock::now() + session.refresh;
     impl_->control = &session;
-    send_register(impl_.get());
+    session.load_account();
+    if (session.has_account)
+        send_register(impl_.get());
+    else
+        session.emit(ctl::EventType::NeedAccount);
 
     while (!session.done()) {
         su_root_step(impl_->root, kStepMs);
-        if (!session.quitting && Clock::now() >= session.next_register) {
+        if (!session.quitting && session.has_account && !session.trying_account &&
+            Clock::now() >= session.next_register) {
             // Until the answer arrives and says otherwise.
             session.next_register = Clock::now() + session.refresh;
             send_register(impl_.get());

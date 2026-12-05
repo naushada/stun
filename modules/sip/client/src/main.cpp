@@ -138,6 +138,7 @@ int main(int argc, char** argv) {
     config.register_retry_max_ms =
         static_cast<int>(cfg.integer("register_retry_max_ms").value_or(300000));
 
+    config.account_file = cfg.string("account_file").value_or("");
     config.log_hex = cfg.boolean("log_hex").value_or(false);
 
     // Per-module log levels, e.g. log_level = { sip = "debug" }. "debug" on

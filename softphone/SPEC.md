@@ -80,7 +80,7 @@ UTF-8, one message per line, words separated by one space.
 |---|---|
 | `CALL <sip-uri>` | Call the peer |
 | `HANGUP` | End or cancel the current call |
-| `ACCOUNT <username> <password>` | Use this SIP login. Parsed, but not acted on yet |
+| `ACCOUNT <username> <password>` | Try this SIP login; keep it if registration succeeds |
 | `QUIT` | Hang up, unregister and exit |
 
 | C++ to Java | Meaning |
@@ -91,6 +91,7 @@ UTF-8, one message per line, words separated by one space.
 | `CONNECTED` | The call is up |
 | `ENDED <reason>` | The call finished, failed or was cancelled |
 | `ERROR <text>` | For example: no microphone, unknown command |
+| `NEED_ACCOUNT` | No usable login is saved: send `ACCOUNT` |
 
 `<text>` and `<reason>` run to the end of the line.
 
@@ -126,6 +127,12 @@ print goes to stderr.
   change the waits.
 - A second `CALL` during a call gets `ERROR already in a call`.
 - Incoming calls are refused with `486 Busy Here`.
+- With `account_file` set in the config, a saved login replaces the configured
+  user and password at startup. Without any login it sends `NEED_ACCOUNT`.
+- `ACCOUNT` answers with `REGISTERED` and saves the login, or with
+  `REGISTER_FAILED` and goes back to the earlier one. It is refused during a
+  call. A previous username stays registered on the server until it expires.
+- The UI does not use `ACCOUNT` or `NEED_ACCOUNT` yet.
 - `CALL` is attempted even if registration failed.
 
 Still missing:

@@ -1,5 +1,8 @@
 // Drives SipClient::control() through pipes, with a scripted SIP peer that acts
 // as both registrar and callee.
+#include "crypto.h"
+#include "log.h"
+#include "lua_config.h"
 #include "sdp.h"
 #include "sip_client.h"
 #include "udp_socket.h"
@@ -12,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -75,7 +79,24 @@ struct Script {
     bool ring = true;
     std::string invite_status = "200 OK";  // "" = keep ringing
     bool challenge_invite = false;         // 407 once
+    std::string password;  // if set, REGISTER needs a digest login with it
 };
+
+std::string md5_hex(const std::string& s) {
+    return framework::hex_encode(framework::md5(s));
+}
+
+// Value of a digest parameter (quoted or bare).
+std::string param(const std::string& value, const std::string& name) {
+    auto pos = value.find(" " + name + "=");
+    if (pos == std::string::npos) pos = value.find("," + name + "=");
+    if (pos == std::string::npos) return "";
+    pos += name.size() + 2;
+    const bool quoted = pos < value.size() && value[pos] == '"';
+    if (quoted) ++pos;
+    const auto end = value.find(quoted ? '"' : ',', pos);
+    return value.substr(pos, end == std::string::npos ? end : end - pos);
+}
 
 class Peer {
 public:
@@ -93,6 +114,11 @@ public:
     }
     std::string uri(const std::string& user) const {
         return "sip:" + user + "@127.0.0.1:" + std::to_string(port_);
+    }
+    // From header of the last REGISTER that was accepted.
+    std::string registered_from() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return registered_from_;
     }
     // Requests received with this method (responses count as "SIP/2.0").
     int seen(const std::string& method) {
@@ -174,7 +200,18 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             client_ = from;
             log_.push_back(msg);
-            if (method == "REGISTER") {
+            if (method == "REGISTER" && !script_.password.empty()) {
+                const std::string auth = header(msg, "Authorization", "");
+                const std::string ha1 = md5_hex(param(auth, "username") + ":t:" + script_.password);
+                const std::string ha2 = md5_hex("REGISTER:" + param(auth, "uri"));
+                if (!auth.empty() && param(auth, "response") == md5_hex(ha1 + ":n1:" + ha2)) {
+                    registered_from_ = header(msg, "From", "f");
+                    reply(msg, "200 OK");
+                } else {
+                    reply(msg, "401 Unauthorized",
+                          "WWW-Authenticate: Digest realm=\"t\", nonce=\"n1\"\r\n");
+                }
+            } else if (method == "REGISTER") {
                 const bool recovered = script_.register_failures == 0;
                 if (script_.register_failures > 0) --script_.register_failures;
                 reply(msg, recovered ? "200 OK" : script_.register_status);
@@ -211,6 +248,7 @@ private:
     std::vector<std::string> log_;
     std::string invite_;
     std::string target_;
+    std::string registered_from_;
     sockaddr_in client_{};
     std::thread thread_;
 };
@@ -220,7 +258,8 @@ class Client {
 public:
     Client(const Peer& peer, const std::string& password = "",
            std::chrono::milliseconds retry = 5s,
-           std::chrono::milliseconds retry_max = 300s) {
+           std::chrono::milliseconds retry_max = 300s,
+           const std::string& account_file = "") {
         framework::UdpSocket probe(AF_INET);
         probe.bind(0);
         const uint16_t port = bound_port(probe);
@@ -234,6 +273,9 @@ public:
         config.audio_device = "null";
         config.register_retry_ms = static_cast<int>(retry.count());
         config.register_retry_max_ms = static_cast<int>(retry_max.count());
+        config.account_file = account_file;
+        if (!account_file.empty()) config.from = "sip:127.0.0.1";  // no user yet
+        if (!account_file.empty()) config.registrar = "sip:127.0.0.1:" + peer.uri("x").substr(peer.uri("x").rfind(':') + 1);
         if (!password.empty()) {
             config.username = "alice";
             config.password = password;
@@ -456,6 +498,153 @@ void test_challenged_call() {
     CHECK(peer.seen("INVITE") == 2);
 }
 
+// A directory for one test's account file.
+struct AccountDir {
+    AccountDir() {
+        char name[] = "/tmp/account_XXXXXX";
+        CHECK(::mkdtemp(name) != nullptr);
+        dir = name;
+        file = dir + "/account.lua";
+    }
+    ~AccountDir() {
+        ::unlink(file.c_str());
+        ::rmdir(dir.c_str());
+    }
+    std::map<std::string, std::string> saved() const {
+        framework::LuaConfig lua;
+        if (!lua.load_file(file)) return {{"error", lua.error()}};
+        return lua.string_table("account");
+    }
+    void save(const std::string& user, const std::string& password) const {
+        CHECK(framework::lua_file::write_table(file, "account",
+                                               {{"username", user}, {"password", password}}));
+    }
+    std::string dir, file;
+};
+
+using Account = std::map<std::string, std::string>;
+
+Script needs_login() {
+    Script script;
+    script.password = "right pass";
+    return script;
+}
+
+void test_first_account() {
+    AccountDir account;
+    Peer peer(needs_login());
+    Client client(peer, "", 200ms, 400ms, account.file);
+    CHECK_EQ(client.event(), "NEED_ACCOUNT");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "ERROR no account");
+    CHECK_EQ(client.event(700ms), "(none)");
+    CHECK(peer.seen("REGISTER") == 0);
+
+    // a wrong one is not kept, and not retried
+    client.send("ACCOUNT carol wrong");
+    CHECK_EQ(client.event(), "REGISTER_FAILED 401");
+    CHECK_EQ(client.event(), "NEED_ACCOUNT");
+    const int sent = peer.seen("REGISTER");
+    CHECK_EQ(client.event(700ms), "(none)");
+    CHECK(peer.seen("REGISTER") == sent);
+    CHECK(::access(account.file.c_str(), F_OK) != 0);
+
+    client.send("ACCOUNT carol right pass");
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK(account.saved() == (Account{{"username", "carol"}, {"password", "right pass"}}));
+    CHECK(peer.registered_from().find("sip:carol@127.0.0.1") != std::string::npos);
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "CONNECTED");
+    const int registers = peer.seen("REGISTER");
+    client.send("ACCOUNT dave right pass");
+    CHECK_EQ(client.event(), "ERROR cannot change the account during a call");
+    CHECK_EQ(client.event(400ms), "(none)");
+    CHECK(peer.seen("REGISTER") == registers);  // nothing was sent
+    CHECK(account.saved().at("username") == "carol");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+}
+
+void test_saved_account() {
+    AccountDir account;
+    account.save("erin", "right pass");
+    Peer peer(needs_login());
+    Client client(peer, "", 200ms, 400ms, account.file);
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK(peer.registered_from().find("sip:erin@") != std::string::npos);
+
+    // a mistake when changing it: report it, keep the old one and go back to it
+    client.send("ACCOUNT frank wrong");
+    CHECK_EQ(client.event(), "REGISTER_FAILED 401");
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK(account.saved().at("username") == "erin");
+    CHECK(peer.registered_from().find("sip:erin@") != std::string::npos);
+
+    // changing to another good one
+    client.send("ACCOUNT grace right pass");
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK(account.saved().at("username") == "grace");
+    CHECK(peer.registered_from().find("sip:grace@") != std::string::npos);
+}
+
+void test_unusable_account_file() {
+    AccountDir account;
+    if (std::FILE* f = std::fopen(account.file.c_str(), "w")) {
+        std::fputs("return { account = {", f);
+        std::fclose(f);
+    }
+    Peer peer(needs_login());
+    Client client(peer, "", 200ms, 400ms, account.file);
+    CHECK_EQ(client.event(), "NEED_ACCOUNT");
+}
+
+// Even with every SIP message logged, the password stays out of the log.
+void test_account_password_not_logged() {
+    const auto previous = logging::get_level("sip");
+    logging::set_level("sip", logging::Level::Debug);
+    char path[] = "/tmp/account_log_XXXXXX";
+    const int file = ::mkstemp(path);
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    ::dup2(file, STDERR_FILENO);
+    {
+        AccountDir account;
+        Peer peer(needs_login());
+        Client client(peer, "", 200ms, 400ms, account.file);
+        CHECK_EQ(client.event(), "NEED_ACCOUNT");
+        client.send("ACCOUNT carol wrong-secret");
+        CHECK_EQ(client.event(), "REGISTER_FAILED 401");
+        CHECK_EQ(client.event(), "NEED_ACCOUNT");
+        client.send("ACCOUNT carol right pass");
+        CHECK_EQ(client.event(), "REGISTERED");
+        client.send("ACCOUNT bad@user another-secret");  // rejected line
+        CHECK_EQ(client.event(), "ERROR unknown command");
+    }
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::string log;
+    ::lseek(file, 0, SEEK_SET);
+    char buf[4096];
+    for (ssize_t n; (n = ::read(file, buf, sizeof(buf))) > 0;)
+        log.append(buf, static_cast<std::size_t>(n));
+    ::close(file);
+    ::unlink(path);
+    logging::set_level("sip", previous);
+    CHECK(log.find("SIP OUT text=REGISTER") != std::string::npos);  // it was logging
+    for (const char* secret : {"right pass", "wrong-secret", "another-secret"})
+        CHECK(log.find(secret) == std::string::npos);
+}
+
+void test_account_without_a_file() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("ACCOUNT carol secret");
+    CHECK_EQ(client.event(), "ERROR no account file configured");
+}
+
 void test_bad_commands() {
     Peer peer;
     Client client(peer);
@@ -526,6 +715,11 @@ int main() {
     test_peer_hangs_up();
     test_call_refused();
     test_challenged_call();
+    test_first_account();
+    test_saved_account();
+    test_unusable_account_file();
+    test_account_without_a_file();
+    test_account_password_not_logged();
     test_bad_commands();
     test_incoming_call_is_refused();
     test_quit_during_call("quit");

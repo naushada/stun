@@ -70,6 +70,9 @@ std::string format_event(const Event& event) {
         case EventType::Connected:
             result = "CONNECTED";
             break;
+        case EventType::NeedAccount:
+            result = "NEED_ACCOUNT";
+            break;
         case EventType::Ended:
             result = "ENDED ";
             break;

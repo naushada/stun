@@ -35,7 +35,7 @@ struct Command {
 // rejected. Anything else returns std::nullopt.
 std::optional<Command> parse_command(std::string_view line);
 
-enum class EventType { Registered, RegisterFailed, Ringing, Connected, Ended, Error };
+enum class EventType { Registered, RegisterFailed, Ringing, Connected, Ended, Error, NeedAccount };
 
 struct Event {
     EventType type;
@@ -45,7 +45,7 @@ struct Event {
 
 // Format an event as one line ending in '\n':
 //   "REGISTERED"  "REGISTER_FAILED <code>"  "RINGING"  "CONNECTED"
-//   "ENDED <text>"  "ERROR <text>"
+//   "ENDED <text>"  "ERROR <text>"  "NEED_ACCOUNT"
 // In <text> every control byte (0x00-0x1F, 0x7F) becomes a space, so the result
 // is always exactly one line. Empty text is written as "unknown". Text is cut so
 // the line (without '\n') is at most kMaxLine bytes, never splitting a UTF-8
