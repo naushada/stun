@@ -152,6 +152,8 @@ Changes to what exists:
    `server/enrol/service.py`); 4b web server and install (**built**, not
    yet installed); 4c a list login for
    each device and device names in the list (**built**, not yet installed).
-5. Device: send the request, save the result.
+5. Device side: 5a read the serial and talk to the server (**built**,
+   `ui/src/softphone/Enrolment.java`); 5b register, save, confirm; 5c use the
+   list login.
 6. Device: setup screens.
 7. Try one real device end to end.
