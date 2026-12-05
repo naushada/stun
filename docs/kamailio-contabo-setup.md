@@ -344,8 +344,33 @@ sudo systemctl restart kamailio     # the script prints this, and how to undo
 ```
 
 [`scripts/test-require-login.sh`](../scripts/test-require-login.sh) checks it
-with real calls; `--before` shows the gap. Clients must use `VPS_IP`, not a host
-name, in their own address.
+with real calls; `--before` shows the gap. Clients must use the domain of the
+accounts in their own address.
+
+## Use a host name instead of the IP address
+
+Devices set up with a name keep working if the server moves to another address.
+Point the name at the server, copy `use-domain.sh` and `require-login.sh` to it,
+then:
+
+```bash
+sudo bash use-domain.sh SIP_NAME          # second argument: the peer list directory, if not ~/peerlist
+```
+
+It changes `kamailio.cfg`, `kamctlrc`, the enrolment and peer list settings and
+the web server's name, adds the login rule, and keeps every old file as
+`*.before-domain`. It restarts nothing and prints the commands, and how to undo.
+
+- **Every account has to be made again**, because its password is stored with
+  the domain. Remove the old one as well: the server looks accounts up by user
+  name, so a left-over entry gets in the way.
+- **Every client** then uses `SIP_NAME:5080`, and `https://SIP_NAME` for
+  activation and the peer list. A client still set to the IP address is refused.
+- **The audio relay keeps the IP address** (`rtpengine.conf`): call setup must
+  carry a real address. Change it there if the server moves.
+
+[`scripts/test-use-domain.sh`](../scripts/test-use-domain.sh) moves a test
+configuration to a name and checks it with real calls (without the audio relay).
 
 ---
 
