@@ -23,6 +23,8 @@ public final class EventParserTest {
         check("RINGING", event(Event.Type.RINGING));
         check("NEED_ACCOUNT", event(Event.Type.NEED_ACCOUNT));
         check("NEED_ACCOUNT x", null);
+        check("DEVICE abc - Front desk", new Event(Event.Type.DEVICE, 0, "abc - Front desk"));
+        check("DEVICE", null);
         check("CONNECTED", event(Event.Type.CONNECTED));
         check("REGISTER_FAILED 503", new Event(Event.Type.REGISTER_FAILED, 503, ""));
         check("ENDED peer hung up", new Event(Event.Type.ENDED, 0, "peer hung up"));

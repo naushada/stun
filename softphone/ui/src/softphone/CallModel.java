@@ -67,6 +67,8 @@ public final class CallModel {
                 registered = false;
                 status = "No SIP account";
             }
+            case DEVICE -> {
+            }
             case RINGING -> {
                 if (state == State.CALLING) {
                     enter(State.RINGING, "Ringing");

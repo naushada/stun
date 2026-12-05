@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs inside the test container (see enrol.sh): a new device enrols with the
+# real service, registers with a local Kamailio and confirms. kamctl is a
+# stand-in, and this Kamailio asks for no password.
+cd /tmp
+fx="--module-path /opt/javafx --add-modules javafx.controls"
+export PYTHONDONTWRITEBYTECODE=1
+failures=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi; }
+
+serial=10000000a1b2c3d4
+printf '#!/bin/sh\necho "$1 $2" >> /out/kamctl.log\n' > /usr/local/bin/kamctl
+chmod 755 /usr/local/bin/kamctl
+cat > device.lua <<LUA
+return { from = "sip:127.0.0.1", registrar = "sip:127.0.0.1:5060",
+  account_file = "/tmp/account.lua", local_url = "sip:0.0.0.0:5090",
+  media_addr = "127.0.0.1", stun_enabled = false, mic_device = "tone",
+  speaker_device = "null", log_level = { sip = "debug" } }
+LUA
+
+kamailio -DD -E >/out/kamailio.log 2>&1 &
+code=$(python3 /enrol/devices.py --file /tmp/devices.lua add $serial "Front desk" |
+    sed -n 's/^activation code: //p')
+python3 /e2e/enrol_tcp.py 2>/out/service.log &
+service=$!
+sleep 2
+/opt/java/bin/javac $fx -d driver /ui/src/softphone/*.java /e2e/EnrolDriver.java || exit 1
+
+device() {  # code or -, log name
+    timeout 90 /opt/java/bin/java $fx \
+        -cp driver softphone.EnrolDriver http://127.0.0.1:8099 $serial "$1" \
+        /app/build/sip-client -c device.lua -a control >"/out/$2.out" 2>"/out/$2.log"
+}
+
+check "a new device enrols and registers" 'device "$code" first'
+check "it takes the name the admin gave" 'grep -q "enrolled as Front desk" /out/first.out'
+check "the account was created" 'grep -q "^add $serial@127.0.0.1" /out/kamctl.log'
+check "the server knows it is done" 'python3 /enrol/devices.py --file /tmp/devices.lua list | grep -q " active "'
+check "saved, confirmed, owner only" \
+    '[ "$(stat -c %a account.lua)" = 600 ] && grep -q "\[\"confirmed\"\] = \"yes\"" account.lua'
+check "no code or password in the logs" \
+    'pw=$(sed -n "s/.*\[\"password\"\] = \"\([a-z0-9]*\)\".*/\1/p" account.lua); [ -n "$pw" ] &&
+     ! grep -qE "$code|$pw" /out/first.out /out/first.log /out/service.log'
+kill $service
+check "next start: enrolled without a code or the server" 'device - second'
+check "  and the server was not asked" '! grep -q "status WORKING" /out/second.out'
+
+[ $failures -eq 0 ] && echo "enrolment chain: all checks passed"
+[ $failures -eq 0 ]

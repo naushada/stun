@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 /** Parses the SIP client's event lines. Anything not in the protocol is rejected. */
 public final class EventParser {
     private static final Pattern FAILED = Pattern.compile("REGISTER_FAILED ([0-9]{1,4})");
-    private static final Pattern WITH_TEXT = Pattern.compile("(ENDED|ERROR) (.+)", Pattern.DOTALL);
+    private static final Pattern WITH_TEXT = Pattern.compile("(ENDED|ERROR|DEVICE) (.+)", Pattern.DOTALL);
 
     private EventParser() {
     }

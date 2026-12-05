@@ -154,7 +154,8 @@ Changes to what exists:
    each device and device names in the list (**built**, not yet installed).
 5. Device side: 5a read the serial and talk to the server (**built**,
    `ui/src/softphone/Enrolment.java`); 5b register, save, confirm: the SIP
-   client saves the device's logins (**built**), the app logic is not; 5c use
-   the list login.
+   client saves the device's logins and the app logic drives it (**built**,
+   `EnrolFlow`, not used by the screens yet; check with `softphone/e2e/enrol.sh`);
+   5c use the list login.
 6. Device: setup screens.
 7. Try one real device end to end.

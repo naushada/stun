@@ -88,7 +88,7 @@ public final class SetupFlow {
                     step = Step.DONE;  // the main screen shows the error
                 }
             }
-            case RINGING, CONNECTED, ENDED -> {
+            case RINGING, CONNECTED, ENDED, DEVICE -> {
             }
         }
     }
