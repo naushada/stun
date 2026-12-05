@@ -1,0 +1,26 @@
+[Unit]
+Description=Softphone device enrolment
+After=kamailio.service mysql.service
+
+[Service]
+# ENROL_SIP_DOMAIN=...
+EnvironmentFile=/etc/softphone-enrol.env
+Environment=HOME=/root
+# root: kamctl reads Kamailio's settings and creates accounts
+ExecStart=/usr/local/lib/softphone-enrol/service.py
+Restart=on-failure
+RestartSec=5
+# the device records
+StateDirectory=softphone-enrol
+StateDirectoryMode=0700
+# the socket. The directory is kept across restarts: the web server has it
+# mounted, and would not see a new one
+RuntimeDirectory=softphone-enrol
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

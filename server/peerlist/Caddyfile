@@ -1,5 +1,6 @@
-# Serves the one file, over HTTPS, with a login. With a public host name Caddy
-# gets and renews the certificate itself.
+# Over HTTPS: the peer list (with a login), and device enrolment, passed to the
+# service in ../enrol. With a public host name Caddy gets and renews the
+# certificate itself.
 {$PEERS_DOMAIN} {
 	@list path /peers.txt
 	handle @list {
@@ -9,6 +10,18 @@
 		root * /srv
 		header Cache-Control no-store
 		file_server
+	}
+	# No login: the activation code is the proof. Only these two paths reach
+	# the service, which counts its limits by the address set here.
+	@enrol path /enrol /confirm
+	handle @enrol {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy unix//run/softphone-enrol/enrol.sock {
+			# set, not added: whatever the caller sent is replaced
+			header_up X-Client-Address {remote_host}
+		}
 	}
 	handle {
 		respond 404

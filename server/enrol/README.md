@@ -3,8 +3,8 @@
 Design: [softphone/ENROLLMENT.md](../../softphone/ENROLLMENT.md).
 
 Built so far: `devices.py`, the admin tool for device records, `enrol.py`,
-the enrolment logic, and `service.py`, which serves it on a local socket (see
-below). **The web server does not forward to it yet**, so a printed code cannot
+the enrolment logic, `service.py`, which serves it on a local socket, and the
+web server rules that forward to it. **Devices cannot use it yet**, so a printed code cannot
 be used. Neither has run on a server. `kamctl` receives each new password as an
 argument, so other users of the server could see it in the process list.
 
@@ -21,6 +21,52 @@ sudo -E ./devices.py reopen 00000000a1b2c3d4  # recovered or reset: new code
   Only a hash of each code is kept: a lost code is replaced with `reopen`.
 - Read a Pi's serial on the Pi:
   `tr -d '\0' < /proc/device-tree/serial-number; echo`
+
+## Install on the VPS
+
+After [the peer list](../peerlist/README.md) is installed. This opens an
+account-creating service to the internet: read the design's security rules
+first. Copy `server/enrol` and `server/peerlist` to the VPS, then:
+
+```bash
+cd ~/enrol
+sudo install -d /usr/local/lib/softphone-enrol
+sudo install -m 755 devices.py enrol.py service.py /usr/local/lib/softphone-enrol/
+sudo install -m 644 softphone-enrol.service /etc/systemd/system/
+echo 'ENROL_SIP_DOMAIN=VPS_IP' | sudo tee /etc/softphone-enrol.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now softphone-enrol
+systemctl is-active softphone-enrol                    # active
+
+cd ~/peerlist        # with the new Caddyfile and compose.yml; .env stays
+sudo docker compose up -d --force-recreate
+```
+
+`VPS_IP` is the domain part of the accounts, as in `kamctl add user@VPS_IP`.
+
+Admin commands then are:
+
+```bash
+sudo ENROL_SIP_DOMAIN=VPS_IP /usr/local/lib/softphone-enrol/devices.py list
+```
+
+### Check it
+
+Add a test device, enrol it from your own machine, then revoke it:
+
+```bash
+sudo ENROL_SIP_DOMAIN=VPS_IP /usr/local/lib/softphone-enrol/devices.py add 0000000000000001 Test
+# elsewhere, with the printed code; the reply holds a password: do not share it
+curl -i https://yourname.duckdns.org/enrol -d '{"serial":"0000000000000001","code":"CODE"}'
+sudo journalctl -u softphone-enrol -n 5
+sudo ENROL_SIP_DOMAIN=VPS_IP /usr/local/lib/softphone-enrol/devices.py revoke 0000000000000001
+```
+
+The log must show **your machine's public address**. If it shows a `172.`
+address, every caller shares one limit: do not leave it running like that.
+
+To close enrolment: `sudo systemctl disable --now softphone-enrol` (the web
+server then answers `502`, and the peer list keeps working).
 
 ## The service
 
@@ -39,4 +85,5 @@ web server passes the device's address in `X-Client-Address`.
 | `503` | Try again later |
 | `400`, `404` | Faulty request |
 
-Test: `podman build server/enrol`
+Tests: `podman build server/enrol`, and `server/enrol/test-web.sh`, which runs
+the real web server with the service (and a stand-in `kamctl`).

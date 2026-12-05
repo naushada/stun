@@ -1,4 +1,4 @@
-# The web server only. Settings come from .env beside this file (see README.md).
+# The web server only (peer list, and the way to the enrolment service). Settings come from .env beside this file (see README.md).
 services:
   caddy:
     image: caddy:2
@@ -14,6 +14,8 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # the directory, not the file: the script replaces the file
       - /var/lib/softphone-peers:/srv:ro
+      # holds the enrolment service's socket; empty if that is not installed
+      - /run/softphone-enrol:/run/softphone-enrol
       - caddy-data:/data        # certificates
       - caddy-config:/config
 
