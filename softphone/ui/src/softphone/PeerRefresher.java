@@ -3,6 +3,8 @@ package softphone;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Fetches the peer list again and again. After a failure it tries sooner,
@@ -30,6 +32,7 @@ public final class PeerRefresher implements Runnable {
     private final Duration interval;
     private final Duration firstRetry;
     private final Duration longestRetry;
+    private final Semaphore now = new Semaphore(0);
 
     public PeerRefresher(Source source, Listener listener, Duration interval, Duration firstRetry,
                          Duration longestRetry) {
@@ -38,6 +41,11 @@ public final class PeerRefresher implements Runnable {
         this.interval = interval;
         this.firstRetry = firstRetry;
         this.longestRetry = longestRetry;
+    }
+
+    /** Fetch again without waiting, for example with a new login. Any thread. */
+    public void refreshNow() {
+        now.release();
     }
 
     @Override
@@ -65,7 +73,10 @@ public final class PeerRefresher implements Runnable {
                         retry = longestRetry;
                     }
                 }
-                Thread.sleep(wait);
+                if (now.tryAcquire(wait.toMillis(), TimeUnit.MILLISECONDS)) {
+                    now.drainPermits();
+                    retry = firstRetry;
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

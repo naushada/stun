@@ -23,6 +23,34 @@ public final class PeerRefresherTest {
     private record Seen(String what, long at) {
     }
 
+    // a new login must not wait out the long pause after a refused one
+    private static void refreshNow() throws Exception {
+        BlockingQueue<Long> fetched = new LinkedBlockingQueue<>();
+        PeerRefresher refresher = new PeerRefresher(() -> {
+            fetched.add(System.nanoTime());
+            throw new PeerList.RefusedException("HTTP 401");
+        }, new PeerRefresher.Listener() {
+            @Override
+            public void onPeers(List<Peer> peers) {
+            }
+
+            @Override
+            public void onProblem(String message) {
+            }
+        }, Duration.ofSeconds(60), Duration.ofSeconds(60), Duration.ofSeconds(60));
+        Thread t = new Thread(refresher);
+        t.setDaemon(true);
+        t.start();
+        check(fetched.poll(2, TimeUnit.SECONDS) != null, "first fetch");
+        check(fetched.poll(300, TimeUnit.MILLISECONDS) == null, "then waits");
+        refresher.refreshNow();
+        check(fetched.poll(2, TimeUnit.SECONDS) != null, "fetches at once");
+        check(fetched.poll(300, TimeUnit.MILLISECONDS) == null, "once");
+        t.interrupt();
+        t.join(2000);
+        check(!t.isAlive(), "still stops");
+    }
+
     // Runs the refresher over scripted answers: a list, or an exception to throw.
     private static BlockingQueue<Seen> run(Object... answers) {
         BlockingQueue<Seen> seen = new LinkedBlockingQueue<>();
@@ -63,6 +91,7 @@ public final class PeerRefresherTest {
     }
 
     public static void main(String[] args) throws Exception {
+        refreshNow();
         // refreshed at the interval, every time
         var q = run(List.of(BOB), List.of(BOB, CAROL));
         long a = expect(q, "peers 1");

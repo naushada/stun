@@ -156,6 +156,7 @@ Changes to what exists:
    `ui/src/softphone/Enrolment.java`); 5b register, save, confirm: the SIP
    client saves the device's logins and the app logic drives it (**built**,
    `EnrolFlow`, not used by the screens yet; check with `softphone/e2e/enrol.sh`);
-   5c use the list login.
+   5c use the list login (**built**,
+   `PeerSource`; the app uses it from task 6).
 6. Device: setup screens.
 7. Try one real device end to end.
