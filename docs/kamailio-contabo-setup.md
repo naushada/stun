@@ -331,6 +331,28 @@ with over 99% of packets received.
 
 ---
 
+## Only your own users may call
+
+The configuration used to ask for a password only when the caller's `From` was
+at this server. A call claiming another domain was forwarded without one; the
+local test confirmed it. `setup-kamailio-phase-a.sh` now refuses such calls with
+`403`. For a server set up earlier:
+
+```bash
+sudo bash require-login.sh VPS_IP   # the domain of the accounts
+sudo systemctl restart kamailio     # the script prints this, and how to undo
+```
+
+[`scripts/test-require-login.sh`](../scripts/test-require-login.sh) checks it
+with real calls; `--before` shows the gap. Clients must use `VPS_IP`, not a host
+name, in their own address.
+
+---
+
+A logged registration and call, drawn step by step: [sip-call-flow.md](sip-call-flow.md).
+
+---
+
 ## Phase D — TLS (SIPS)
 
 1. DNS `A` record for your SIP domain → `VPS_IP`.

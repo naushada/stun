@@ -246,6 +246,11 @@ request_route {
 
 route[AUTH] {
     if (is_method("CANCEL")) return;
+    # only our own users may call: a "From" elsewhere would skip the password
+    if (!is_method("REGISTER") && \$fd != "${SERVER_IP}") {
+        sl_send_reply("403", "Forbidden");
+        exit;
+    }
 
     # Compare the From domain itself: "from_uri==myself" stops matching a From
     # without a port once alias carries one, silently disabling auth for calls.
