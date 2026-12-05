@@ -23,7 +23,27 @@ public final class KeyboardModelTest {
         m.press();
     }
 
+    private static void codeKeyboard() {
+        KeyboardModel c = KeyboardModel.code("abc", 2);
+        List<String> labels = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            labels.add(c.at(i).label());
+        }
+        check(labels.equals(List.of("a", "b", "c", KeyboardModel.DELETE, KeyboardModel.ENTER))
+                && c.at(5).label().equals("a"), "only the code keys " + labels);
+        c.type('z');
+        c.type('a');
+        c.move(-1);
+        c.press();
+        check(c.text().equals("a") && !c.done(), "Enter waits for a full code");
+        c.type('b');
+        c.type('c');
+        c.press();
+        check(c.text().equals("ab") && c.done(), "then it works");
+    }
+
     public static void main(String[] args) {
+        codeKeyboard();
         KeyboardModel m = new KeyboardModel(8);
         check(m.at(0).label().equals("a"), "starts at a: " + m.at(0).label());
         check(m.text().isEmpty() && !m.done(), "empty");

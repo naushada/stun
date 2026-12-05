@@ -157,6 +157,8 @@ Changes to what exists:
    client saves the device's logins and the app logic drives it (**built**,
    `EnrolFlow`, not used by the screens yet; check with `softphone/e2e/enrol.sh`);
    5c use the list login (**built**,
-   `PeerSource`; the app uses it from task 6).
-6. Device: setup screens.
+   `PeerSource`).
+6. Device: setup screens. 6a the activation code screen (**built**; set
+   `SOFTPHONE_ENROL`, see [spec](SPEC.md)); 6b skip the Wi-Fi screen while the
+   saved network works (not built).
 7. Try one real device end to end.

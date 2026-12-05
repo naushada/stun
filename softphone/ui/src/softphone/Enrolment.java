@@ -126,10 +126,15 @@ public final class Enrolment {
         return new Enrolled(name, serial, sipPassword, serial, listPassword);
     }
 
-    private Result post(String path, String json, Reader reader) throws InterruptedException {
+    /** https, or plain http to this machine (tests): secrets go there. */
+    public static boolean allowed(URI server) {
         boolean local = List.of("localhost", "127.0.0.1", "[::1]")
                 .contains(String.valueOf(server.getHost()));
-        if (!"https".equals(server.getScheme()) && !("http".equals(server.getScheme()) && local)) {
+        return "https".equals(server.getScheme()) || ("http".equals(server.getScheme()) && local);
+    }
+
+    private Result post(String path, String json, Reader reader) throws InterruptedException {
+        if (!allowed(server)) {
             return new Failed("enrolment needs https");
         }
         var request = HttpRequest.newBuilder(server.resolve(path))

@@ -14,6 +14,7 @@ import java.util.function.Predicate;
 
 /** The window's contents. Use on the JavaFX thread. */
 public final class SoftphoneView extends VBox {
+    final Label device = new Label();  // an enrolled device's name
     final Label status = new Label();
     final Label notice = new Label();
     final Label hint = new Label();
@@ -40,6 +41,9 @@ public final class SoftphoneView extends VBox {
         setPadding(new Insets(12));
         setAlignment(Pos.CENTER);
 
+        device.getStyleClass().add("hint");
+        device.setMnemonicParsing(false);
+        setName("");
         status.getStyleClass().add("status");
         status.setMnemonicParsing(false);
         notice.getStyleClass().add("notice");
@@ -55,7 +59,7 @@ public final class SoftphoneView extends VBox {
         }
         HBox buttons = new HBox(12, call, disconnect);
         VBox.setVgrow(wheel, Priority.ALWAYS);
-        getChildren().addAll(status, wheel, notice, hint, buttons);
+        getChildren().addAll(device, status, wheel, notice, hint, buttons);
 
         call.setOnAction(e -> {
             if (wheel.takeChoiceReplaced()) {
@@ -86,6 +90,17 @@ public final class SoftphoneView extends VBox {
             changedAt = clock.getAsLong();
         }
         refresh();
+    }
+
+    /** The device's name above the status; "" hides it. */
+    public void setName(String name) {
+        device.setText(name);
+        device.setVisible(!name.isEmpty());
+        device.setManaged(!name.isEmpty());
+    }
+
+    boolean callActive() {
+        return model.state() != CallModel.State.IDLE;
     }
 
     public void clientGone() {

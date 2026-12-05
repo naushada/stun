@@ -171,6 +171,8 @@ Still missing:
    | `SOFTPHONE_SELF` | Own SIP address, left out of the list |
   | `SOFTPHONE_WIFI` | The `wifi-helper` command (split at spaces): show the Wi-Fi screen first |
   | `SOFTPHONE_SETUP` | `1`: ask for the SIP login at startup. Use with `config/sip-device.lua` |
+  | `SOFTPHONE_ENROL` | The enrolment server (`https://name`): ask for an activation code instead, and use the device's own peer list ([enrolment](ENROLLMENT.md)). The first argument and `SOFTPHONE_SETUP` are then not needed; use with `config/sip-device.lua` |
+  | `SOFTPHONE_SERIAL` | Instead of the Raspberry Pi's serial number (8 to 32 hex digits), for trying enrolment on another machine |
 
    A failed query is retried after 5 s, doubling to 5 minutes, and the old list
    stays; a refused login waits 5 minutes at once. A list that arrives during a

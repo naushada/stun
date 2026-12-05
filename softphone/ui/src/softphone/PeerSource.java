@@ -40,6 +40,11 @@ public final class PeerSource implements PeerRefresher.Source {
         return changed;
     }
 
+    /** False while a new device has no list to fetch yet. */
+    boolean ready() {
+        return device != null || url != null;
+    }
+
     @Override
     public List<Peer> fetch() throws IOException, InterruptedException {
         PeerList.Login mine = device;

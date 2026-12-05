@@ -66,6 +66,11 @@ public final class EnrolFlow {
         return status;
     }
 
+    /** The logins are saved, though the server may not have been told yet. */
+    public boolean usable() {
+        return status == Status.ENROLLED || phase == Phase.CONFIRMING;
+    }
+
     /** Why, for the screen; may be empty. */
     public String message() {
         return message;

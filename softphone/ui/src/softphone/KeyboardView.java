@@ -29,8 +29,9 @@ public final class KeyboardView extends VBox {
 
     final Label entry = new Label();
     final Label countdown = new Label();
+    final Label title = new Label();
 
-    private final KeyboardModel model = new KeyboardModel(LIMIT);
+    private final KeyboardModel model;
     private final Label[] strip = new Label[2 * SIDE + 1];
     private final Countdown timer;
     private final boolean secret;
@@ -46,6 +47,13 @@ public final class KeyboardView extends VBox {
      * @param onDone called once: the new text, or empty to keep the earlier value
      */
     public KeyboardView(String question, boolean secret, int wait, Consumer<Optional<String>> onDone) {
+        this(question, secret, wait, new KeyboardModel(LIMIT),
+                "Roll to a key, press to choose. Enter saves; empty keeps the earlier value.", onDone);
+    }
+
+    KeyboardView(String question, boolean secret, int wait, KeyboardModel model, String help,
+            Consumer<Optional<String>> onDone) {
+        this.model = model;
         this.secret = secret;
         this.onDone = onDone;
         this.timer = new Countdown(wait);
@@ -55,7 +63,9 @@ public final class KeyboardView extends VBox {
         setAlignment(Pos.CENTER);
         setFocusTraversable(true);
 
-        Label title = new Label(question);
+        title.setText(question);
+        title.setMnemonicParsing(false);
+        title.setWrapText(true);
         title.getStyleClass().add("status");
         entry.getStyleClass().add("entry");
         entry.setMnemonicParsing(false);
@@ -71,7 +81,7 @@ public final class KeyboardView extends VBox {
             strip[i] = key;
             keys.getChildren().add(key);
         }
-        Label hint = new Label("Roll to a key, press to choose. Enter saves; empty keeps the earlier value.");
+        Label hint = new Label(help);
         hint.getStyleClass().add("hint");
         hint.setWrapText(true);
         getChildren().addAll(title, entry, keys, countdown, hint);
