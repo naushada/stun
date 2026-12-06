@@ -1,0 +1,381 @@
+// web-bridge: a small web server between a browser and the SIP client.
+// See modules/web/README.md. The browser talks HTTP; the SIP client talks the
+// line protocol of softphone/SPEC.md section 4 over its stdin and stdout.
+//
+//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] -- client command...
+//
+//   GET  /          the page (web-dir/index.html)
+//   GET  /events    server-sent events: one "data:" line per line the client writes
+//   POST /command   one command line for the client (CALL, HANGUP or ACCOUNT)
+//   GET  /peers     the peers file, if one was given
+//
+// Not forwarded to the browser: DEVICE lines (they carry a login).
+
+#include <event2/buffer.h>
+#include <event2/bufferevent.h>
+#include <event2/event.h>
+#include <event2/http.h>
+#include <event2/keyvalq_struct.h>
+#include <event2/util.h>
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr std::size_t kMaxLine = 512;       // the protocol's limit, without the newline
+constexpr std::size_t kMaxBody = 1024;
+constexpr std::size_t kMaxPage = 1 << 20;
+constexpr int kKeepaliveSeconds = 15;
+constexpr int kStopSeconds = 5;
+
+struct Config {
+    std::string address = "127.0.0.1";
+    int port = 8080;
+    std::string token;
+    std::string web_dir = "/usr/share/stun/web";
+    std::string peers_file;
+    std::vector<std::string> client;
+};
+
+struct Bridge {
+    Config config;
+    event_base* base = nullptr;
+    evhttp* http = nullptr;
+    bufferevent* from_client = nullptr;
+    bufferevent* to_client = nullptr;
+    pid_t child = -1;
+    std::set<evhttp_request*> watchers;
+    std::string state;  // the last status line, for a browser that connects late
+    bool stopping = false;
+    int exit_code = 0;
+};
+
+Bridge g;
+
+void log(const std::string& text) { std::fprintf(stderr, "web-bridge: %s\n", text.c_str()); }
+
+bool loopback(const std::string& a) { return a == "127.0.0.1" || a == "::1" || a == "localhost"; }
+
+// Words from the client that make the browser's view of "where are we".
+bool is_state(const std::string& line) {
+    for (const char* w : {"NEED_ACCOUNT", "REGISTERED", "REGISTER_FAILED", "RINGING", "CONNECTED", "ENDED", "ERROR"})
+        if (line.compare(0, std::strlen(w), w) == 0) return true;
+    return false;
+}
+
+void send_chunk(evhttp_request* req, const std::string& text) {
+    evbuffer* out = evbuffer_new();
+    evbuffer_add(out, text.data(), text.size());
+    evhttp_send_reply_chunk(req, out);
+    evbuffer_free(out);
+}
+
+void broadcast(const std::string& line) {
+    const std::string frame = "data: " + line + "\n\n";
+    for (evhttp_request* w : g.watchers) send_chunk(w, frame);
+}
+
+// ---- the client process ----------------------------------------------------
+
+void stop_all(int code);
+
+void on_client_line(const std::string& line) {
+    if (line.compare(0, 7, "DEVICE ") == 0 || line == "DEVICE") return;  // a login: never shown
+    if (is_state(line)) g.state = line;
+    broadcast(line);
+}
+
+void read_cb(bufferevent* bev, void*) {
+    evbuffer* in = bufferevent_get_input(bev);
+    char* raw;
+    std::size_t n;
+    while ((raw = evbuffer_readln(in, &n, EVBUFFER_EOL_LF)) != nullptr) {
+        std::string line(raw, n);
+        std::free(raw);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() <= kMaxLine) on_client_line(line);
+    }
+    if (evbuffer_get_length(in) > kMaxLine) evbuffer_drain(in, evbuffer_get_length(in));  // no end of line: drop
+}
+
+void client_event_cb(bufferevent*, short what, void*) {
+    if (what & (BEV_EVENT_EOF | BEV_EVENT_ERROR)) {
+        log("the SIP client closed its output");
+        stop_all(1);
+    }
+}
+
+bool start_client() {
+    int commands[2], events[2];  // bridge writes commands[1]; bridge reads events[0]
+    if (::pipe(commands) != 0 || ::pipe(events) != 0) return false;
+    g.child = ::fork();
+    if (g.child < 0) return false;
+    if (g.child == 0) {
+        ::dup2(commands[0], 0);
+        ::dup2(events[1], 1);
+        for (int fd : {commands[0], commands[1], events[0], events[1]}) ::close(fd);
+        std::vector<char*> argv;
+        for (auto& a : g.config.client) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        ::execvp(argv[0], argv.data());
+        std::fprintf(stderr, "web-bridge: cannot start %s: %s\n", argv[0], std::strerror(errno));
+        ::_exit(127);
+    }
+    ::close(commands[0]);
+    ::close(events[1]);
+    for (int fd : {commands[1], events[0]}) {
+        evutil_make_socket_nonblocking(fd);
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    g.from_client = bufferevent_socket_new(g.base, events[0], BEV_OPT_CLOSE_ON_FREE);
+    g.to_client = bufferevent_socket_new(g.base, commands[1], BEV_OPT_CLOSE_ON_FREE);
+    if (!g.from_client || !g.to_client) return false;
+    bufferevent_setcb(g.from_client, read_cb, nullptr, client_event_cb, nullptr);
+    bufferevent_enable(g.from_client, EV_READ);
+    bufferevent_enable(g.to_client, EV_WRITE);
+    return true;
+}
+
+// End of file to the client first (it hangs up and unregisters), then a stop.
+void stop_all(int code) {
+    if (g.stopping) return;
+    g.stopping = true;
+    g.exit_code = code;
+    if (g.to_client) {
+        bufferevent_free(g.to_client);  // closes the client's stdin
+        g.to_client = nullptr;
+    }
+    if (g.child > 0) {
+        int status = 0;
+        if (::waitpid(g.child, &status, WNOHANG) == g.child) {
+            g.child = -1;
+            event_base_loopexit(g.base, nullptr);
+            return;
+        }
+        timeval t{kStopSeconds, 0};
+        event_base_once(g.base, -1, EV_TIMEOUT, [](evutil_socket_t, short, void*) {
+            if (g.child > 0) ::kill(g.child, SIGTERM);
+            timeval t2{2, 0};
+            event_base_once(g.base, -1, EV_TIMEOUT, [](evutil_socket_t, short, void*) {
+                if (g.child > 0) ::kill(g.child, SIGKILL);
+                event_base_loopexit(g.base, nullptr);
+            }, nullptr, &t2);
+        }, nullptr, &t);
+    } else {
+        event_base_loopexit(g.base, nullptr);
+    }
+}
+
+void on_child_exit(evutil_socket_t, short, void*) {
+    int status = 0;
+    if (g.child > 0 && ::waitpid(g.child, &status, WNOHANG) == g.child) {
+        g.child = -1;
+        log("the SIP client exited");
+        g.stopping = false;  // the client is gone: finish at once
+        stop_all(WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1);
+        event_base_loopexit(g.base, nullptr);
+    }
+}
+
+void on_stop_signal(evutil_socket_t, short, void*) { stop_all(0); }
+
+// ---- the web side --------------------------------------------------------------
+
+std::string header(evhttp_request* req, const char* name) {
+    const char* v = evhttp_find_header(evhttp_request_get_input_headers(req), name);
+    return v ? v : "";
+}
+
+std::string host_name(const std::string& host) {  // "localhost:8080" -> "localhost", "[::1]:80" -> "::1"
+    if (!host.empty() && host[0] == '[') return host.substr(1, host.find(']') - 1);
+    return host.substr(0, host.find(':'));
+}
+
+bool same_secret(const std::string& a, const std::string& b) {
+    unsigned char diff = a.size() == b.size() ? 0 : 1;
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+// A page on another site must not be able to drive the phone: the Host must be
+// ours (against DNS rebinding), an Origin must be this site, and with a token the
+// right one must be sent. Returns an error status, or 0 if the request is fine.
+int refuse(evhttp_request* req, bool needs_token, bool is_post) {
+    const std::string host = header(req, "Host");
+    if (loopback(g.config.address) && !loopback(host_name(host))) return 403;
+    const std::string origin = header(req, "Origin");
+    if (!origin.empty() && origin.find("://" + host) == std::string::npos) return 403;
+    if (is_post && header(req, "X-Softphone") != "1") return 403;  // forces a preflight for other sites
+    if (needs_token && !g.config.token.empty() && !same_secret(header(req, "X-Token"), g.config.token)) return 401;
+    return 0;
+}
+
+void reply(evhttp_request* req, int code, const char* type, const std::string& body) {
+    evkeyvalq* h = evhttp_request_get_output_headers(req);
+    evhttp_add_header(h, "Content-Type", type);
+    evhttp_add_header(h, "Cache-Control", "no-store");
+    evhttp_add_header(h, "X-Content-Type-Options", "nosniff");
+    evbuffer* out = evbuffer_new();
+    evbuffer_add(out, body.data(), body.size());
+    evhttp_send_reply(req, code, code == 200 ? "OK" : (code == 204 ? "No Content" : "Error"), out);
+    evbuffer_free(out);
+}
+
+bool read_file(const std::string& path, std::string& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return out.size() <= kMaxPage;
+}
+
+void handle_events(evhttp_request* req) {
+    evkeyvalq* h = evhttp_request_get_output_headers(req);
+    evhttp_add_header(h, "Content-Type", "text/event-stream");
+    evhttp_add_header(h, "Cache-Control", "no-store");
+    evhttp_add_header(h, "X-Accel-Buffering", "no");
+    evhttp_send_reply_start(req, 200, "OK");
+    g.watchers.insert(req);
+    evhttp_request_set_on_complete_cb(req, [](evhttp_request* r, void*) { g.watchers.erase(r); }, nullptr);
+    send_chunk(req, ": connected\n\n");
+    if (!g.state.empty()) send_chunk(req, "data: " + g.state + "\n\n");
+}
+
+bool command_ok(const std::string& line) {
+    if (line.empty() || line.size() > kMaxLine) return false;
+    for (unsigned char c : line)
+        if (c < 0x20 || c == 0x7f) return false;  // one line only: no newline, no control byte
+    const std::string word = line.substr(0, line.find(' '));
+    return word == "HANGUP" || (word == "CALL" && line.size() > 5) || (word == "ACCOUNT" && line.size() > 8);
+}
+
+void handle_command(evhttp_request* req) {
+    evbuffer* in = evhttp_request_get_input_buffer(req);
+    if (evbuffer_get_length(in) > kMaxBody) return reply(req, 413, "text/plain", "too long\n");
+    std::string line(evbuffer_get_length(in), '\0');
+    evbuffer_remove(in, &line[0], line.size());
+    if (!command_ok(line) || !g.to_client) return reply(req, 400, "text/plain", "not a command\n");
+    const std::string word = line.substr(0, line.find(' '));
+    log("command " + word);  // never the rest: it may hold a password
+    bufferevent_write(g.to_client, (line + "\n").data(), line.size() + 1);
+    reply(req, 204, "text/plain", "");
+}
+
+void request_cb(evhttp_request* req, void*) {
+    const std::string path = evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) ?
+                             evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) : "";
+    const evhttp_cmd_type method = evhttp_request_get_command(req);
+    const bool post = method == EVHTTP_REQ_POST;
+    if (method != EVHTTP_REQ_GET && !post) return reply(req, 405, "text/plain", "method\n");
+
+    const bool page = path == "/" || path == "/index.html";
+    if (int code = refuse(req, !page, post && path == "/command")) return reply(req, code, "text/plain", "refused\n");
+
+    if (page && !post) {
+        std::string html;
+        if (!read_file(g.config.web_dir + "/index.html", html)) return reply(req, 404, "text/plain", "no page\n");
+        evhttp_add_header(evhttp_request_get_output_headers(req), "Content-Security-Policy",
+                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                          "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+        return reply(req, 200, "text/html; charset=utf-8", html);
+    }
+    if (path == "/events" && !post) return handle_events(req);
+    if (path == "/command" && post) return handle_command(req);
+    if (path == "/peers" && !post) {
+        std::string text;
+        if (g.config.peers_file.empty() || !read_file(g.config.peers_file, text)) return reply(req, 404, "text/plain", "no list\n");
+        return reply(req, 200, "text/plain; charset=utf-8", text);
+    }
+    reply(req, 404, "text/plain", "not found\n");
+}
+
+void keepalive_cb(evutil_socket_t, short, void*) {
+    for (evhttp_request* w : g.watchers) send_chunk(w, ": keepalive\n\n");
+}
+
+int usage(int code) {
+    std::fprintf(stderr,
+                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] -- client command...\n"
+                 "  -b  address to listen on (default 127.0.0.1); another address needs a token\n"
+                 "  -p  port (default 8080; 0 picks one and prints it)\n"
+                 "  -t  token the browser must send (or the environment variable WEB_BRIDGE_TOKEN)\n");
+    return code;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (const char* t = std::getenv("WEB_BRIDGE_TOKEN")) g.config.token = t;
+    int c;
+    while ((c = ::getopt(argc, argv, "b:p:t:d:P:h")) != -1) {
+        switch (c) {
+        case 'b': g.config.address = optarg; break;
+        case 'p': g.config.port = std::atoi(optarg); break;
+        case 't': g.config.token = optarg; break;
+        case 'd': g.config.web_dir = optarg; break;
+        case 'P': g.config.peers_file = optarg; break;
+        default: return usage(c == 'h' ? 0 : 2);
+        }
+    }
+    for (int i = optind; i < argc; ++i) g.config.client.push_back(argv[i]);
+    if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535) return usage(2);
+    if (!loopback(g.config.address) && g.config.token.empty()) {
+        std::fprintf(stderr, "web-bridge: listening on %s needs a token (-t or WEB_BRIDGE_TOKEN)\n", g.config.address.c_str());
+        return 2;
+    }
+    std::signal(SIGPIPE, SIG_IGN);
+
+    g.base = event_base_new();
+    g.http = evhttp_new(g.base);
+    if (!g.base || !g.http) return 1;
+    evhttp_set_allowed_methods(g.http, EVHTTP_REQ_GET | EVHTTP_REQ_POST);
+    evhttp_set_max_headers_size(g.http, 8192);
+    evhttp_set_max_body_size(g.http, kMaxBody);
+    evhttp_set_timeout(g.http, 3600);
+    evhttp_set_gencb(g.http, request_cb, nullptr);
+    evhttp_bound_socket* socket = evhttp_bind_socket_with_handle(g.http, g.config.address.c_str(), g.config.port);
+    if (!socket) {
+        std::fprintf(stderr, "web-bridge: cannot listen on %s:%d\n", g.config.address.c_str(), g.config.port);
+        return 1;
+    }
+    sockaddr_storage bound{};
+    socklen_t len = sizeof bound;
+    int port = g.config.port;
+    if (::getsockname(evhttp_bound_socket_get_fd(socket), reinterpret_cast<sockaddr*>(&bound), &len) == 0)
+        port = ntohs(bound.ss_family == AF_INET6 ? reinterpret_cast<sockaddr_in6*>(&bound)->sin6_port
+                                                  : reinterpret_cast<sockaddr_in*>(&bound)->sin_port);
+    if (!start_client()) {
+        std::fprintf(stderr, "web-bridge: cannot start the SIP client\n");
+        return 1;
+    }
+    event* sigchld = evsignal_new(g.base, SIGCHLD, on_child_exit, nullptr);
+    event* sigterm = evsignal_new(g.base, SIGTERM, on_stop_signal, nullptr);
+    event* sigint = evsignal_new(g.base, SIGINT, on_stop_signal, nullptr);
+    event_add(sigchld, nullptr);
+    event_add(sigterm, nullptr);
+    event_add(sigint, nullptr);
+    timeval every{kKeepaliveSeconds, 0};
+    event* keep = event_new(g.base, -1, EV_PERSIST, keepalive_cb, nullptr);
+    event_add(keep, &every);
+
+    log("listening on " + g.config.address + ":" + std::to_string(port));
+    event_base_dispatch(g.base);
+    return g.exit_code;
+}

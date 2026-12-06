@@ -36,6 +36,16 @@ hardware does it.
 | Ringer and indicators | Ring, stop, show status | No | To decide | To decide |
 | Display | Draw the UI | The UI toolkit | HDMI or DSI | LCD driver |
 
+## The screen as a web page
+
+A possible common layer: the UI is an HTML page talking to a small web server
+with three endpoints (`/events`, `/command`, `/peers`), so the same page can run
+on any board that has a browser. The server's back end differs: on Linux boards
+it is [`web-bridge`](../modules/web/README.md), which connects to the SIP client
+through pipes. An ESP32 (ESP-IDF on FreeRTOS, not Linux) would serve the same page
+with `esp_http_server`, and the pipes would be queues between tasks, with the same
+text lines. The SIP stack there is a rewrite in any case.
+
 ## Limits
 
 - **Above the HAL** (SIP signalling, control protocol, peer list, UI screens)

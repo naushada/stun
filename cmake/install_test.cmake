@@ -14,10 +14,12 @@ set(expected
     bin/stun-client
     bin/stun-server
     bin/turn-server
+    bin/web-bridge
     bin/wifi-helper
     share/stun/config/sip-prod.lua
     share/stun/config/sip-device.lua
-    share/stun/config/turn-prod.lua)
+    share/stun/config/turn-prod.lua
+    share/stun/web/index.html)
 file(GLOB_RECURSE installed RELATIVE "${prefix}" "${prefix}/*")
 list(SORT installed)
 list(SORT expected)
