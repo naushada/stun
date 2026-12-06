@@ -25,7 +25,6 @@ IMAGE_INSTALL:append = " \
     usbutils \
     i2c-tools \
     libgpiod-tools \
-    userland \
     strace \
     ethtool \
     htop \
