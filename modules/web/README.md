@@ -8,7 +8,7 @@ container and was tried with the real `sip-client` there (it reported
 the page has been looked at by nobody yet.
 
 The plan to turn this into the product screen is a task:
-[docs/tasks/web-ui.md](../../docs/tasks/web-ui.md).
+[softphone/WEB-UI.md](../../softphone/WEB-UI.md).
 
 ```text
 browser ──HTTP──▶ web-bridge ──stdin/stdout pipes──▶ sip-client -a control

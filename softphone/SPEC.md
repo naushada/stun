@@ -257,6 +257,13 @@ UI ──pipes──▶ wifi-helper ──control socket──▶ wpa_supplicant
 - Tests use a fake `wpa_supplicant` socket. Real Wi-Fi can only be tried on the
   Pi.
 
+## 7d. The screen as a web page (proposed)
+
+Instead of the Java screen, a small web server on the device (`modules/web`)
+could show the same screen as an HTML page in any browser, with the SIP client
+unchanged behind the same line protocol. A spike exists; the plan and its tasks
+are in [WEB-UI.md](WEB-UI.md).
+
 ## 8. Later phase: video
 
 *Decided:* no video for now; it comes after voice works on real hardware.
