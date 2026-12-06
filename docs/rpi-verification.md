@@ -33,7 +33,8 @@ Expect `200`, and one line per registered user
 
 ## 3. SIP registration
 
-On the Pi (an interactive terminal: the client needs a pipe or terminal as input):
+On the Pi, in an interactive terminal (`ssh -t root@PI`): the client needs a pipe
+or terminal as input, and `/dev/null` makes it exit:
 
 ```bash
 SIP_SERVER=VPS_NAME:5080 SIP_ACCOUNT_FILE=/var/lib/softphone/account.lua \
@@ -53,8 +54,10 @@ arecord -l; aplay -l                       # is the headset listed? (card 1 here
 arecord -d 5 -f cd test.wav && aplay test.wav
 ```
 
-The image sets the headset as the ALSA default in `/etc/asound.conf`, so
-`AUDIO_DEVICE=default` uses it. Call another client with
+`AUDIO_DEVICE=default` uses the ALSA default card. The next image makes a USB
+sound card the first card (`/etc/modprobe.d/softphone-audio.conf`: `snd-usb-audio
+index=0`), so the headset is the default; the Pi tested so far had its default set
+by hand in `/etc/asound.conf`. Call another client with
 `CALL sip:alice@VPS_NAME:5080` and check both directions and that the log shows
 `microphone opened`. If the voice is quiet, raise the capture gain:
 `amixer -c 1 sset Headset capture 5` (0 to 8; use `capture`, not `cap`, which
@@ -64,8 +67,9 @@ also changes playback).
 
 Keep Ethernet connected meanwhile. The Pi 3B has **2.4 GHz only**.
 
-The image runs `wpa_supplicant@wlan0` with a base configuration written at boot
-(`/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, control socket for root only).
+From the next image, the Pi runs `wpa_supplicant@wlan0` with a base configuration written at boot
+(`/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, control socket for root only);
+the Pi tested so far has it by hand.
 Then `wifi-helper` works with its defaults:
 
 ```bash

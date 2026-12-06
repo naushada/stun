@@ -11,6 +11,7 @@ SRC_URI = " \
     file://softphone.service \
     file://softphone-wifi-connect.service \
     file://journald-softphone.conf \
+    file://softphone-audio.conf \
 "
 S = "${WORKDIR}/stun-src"
 
@@ -42,10 +43,14 @@ do_install:append() {
     install -m 0644 ${WORKDIR}/softphone.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/softphone-wifi-connect.service ${D}${systemd_system_unitdir}/
 
+    # A USB headset is the default sound card.
+    install -d ${D}${sysconfdir}/modprobe.d
+    install -m 0644 ${WORKDIR}/softphone-audio.conf ${D}${sysconfdir}/modprobe.d/softphone-audio.conf
+
     # A log that survives reboots, at a bounded size.
     install -d ${D}${sysconfdir}/systemd/journald.conf.d
     install -m 0644 ${WORKDIR}/journald-softphone.conf ${D}${sysconfdir}/systemd/journald.conf.d/softphone.conf
 }
 
-FILES:${PN} += "${datadir}/stun ${sysconfdir}/softphone ${libexecdir} ${systemd_system_unitdir} ${sysconfdir}/systemd"
+FILES:${PN} += "${datadir}/stun ${sysconfdir}/softphone ${libexecdir} ${systemd_system_unitdir} ${sysconfdir}/systemd ${sysconfdir}/modprobe.d"
 CONFFILES:${PN} += "${sysconfdir}/softphone/softphone.env"
