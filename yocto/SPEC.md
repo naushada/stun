@@ -1,7 +1,9 @@
 # Production image with Yocto (Poky)
 
-Status: **a minimal image is being built; nothing has run on a Pi.** The layer
-has no softphone recipes yet.
+Status: **the image builds and runs on a Raspberry Pi 3B** (SIP registration,
+enrolment, a call and Wi-Fi were verified; see
+[rpi-verification](../docs/rpi-verification.md)). The layer `meta-softphone` has
+the softphone recipes. Not yet tested on a Pi: the boot service (`softphone.service`).
 
 ## 1. Decision
 
@@ -45,6 +47,44 @@ Yocto release.
 | Java runtime (an extra Java layer) | softphone UI |
 | Display stack for the UI toolkit | softphone UI |
 | Time synchronisation (chrony), CA certificates | logs, HTTPS peer list |
+
+## 3a. Packages in the image
+
+`yocto/meta-softphone/recipes-core/images/softphone-image.bb`. Names checked
+against the pinned layers (poky, meta-openembedded, meta-raspberrypi).
+
+| Package | Why | Since |
+|---|---|---|
+| `softphone` | `sip-client`, `softphone-launcher`, `wifi-helper`, `web-bridge`, the page, configuration, boot services, journal and sound-card settings | first image (the web bridge and services: next) |
+| `softphone-wifi` | Wi-Fi at boot: base `wpa_supplicant` config, seed, `systemd-networkd` for `wlan0` | first image |
+| `alsa-utils`, `kernel-modules` | `arecord`/`aplay`/`amixer`; the USB audio driver | first image |
+| `ca-certificates` | HTTPS to the peer list and enrolment | first image |
+| `vim` | an editor on the device | next image |
+| `evtest` | check what the wheel or encoder sends | next image |
+| `iproute2` | the full `ip` command (BusyBox's lacks `-br` and more) | next image |
+| `iw`, `rfkill` | Wi-Fi diagnostics | next image |
+| `wireless-regdb-static` | regulatory database, so `country=IN` takes effect | next image |
+| `usbutils` | `lsusb`: the headset and later USB parts | next image |
+| `i2c-tools`, `libgpiod-tools` | bring-up of an encoder, GPS and I2C parts | next image |
+| `userland` | `vcgencmd get_throttled`: read the undervoltage state directly | next image |
+| `strace`, `tcpdump`, `ethtool`, `htop`, `less` | debugging on the device | next image |
+| `openssh-sftp-server` | `scp` and `sftp` to the device | next image |
+| `tzdata` | time zones | next image |
+
+The debugging and bring-up tools are for development: a production image would
+drop them (and `debug-tweaks`, which allows root login without a password).
+
+**Deliberately not in yet:**
+
+- **A kiosk browser for the on-device screen (Cog with WPE WebKit):** not in
+  our layers; it needs `meta-webkit` and a graphics stack (OpenGL, DRM, perhaps
+  Wayland), which `softphone-distro` currently removes. Decide together with the
+  display, after the web UI (`modules/web`) has been tried against the Pi.
+- **`mesa`, `weston`, `kmscube`:** the same graphics stack decision.
+- **Java and JavaFX:** only if the Java screen is to run on the device; the web
+  UI would make it unnecessary. See [remote-ui](../docs/remote-ui.md).
+- **`chrony`:** `systemd-timesyncd` should already keep the time; to be checked
+  on a booted image before adding a second time service.
 
 ## 4. Work needed in this repository
 

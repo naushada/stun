@@ -11,11 +11,28 @@ EXTRA_IMAGE_FEATURES ?= "debug-tweaks"
 
 # softphone: the SIP client, launcher and Wi-Fi helper. softphone-wifi: Wi-Fi on wlan0.
 # kernel-modules brings the USB audio driver; alsa-utils gives arecord/aplay.
-# vim: an editor for working on the device (development convenience).
+# vim, evtest and the tools below are for working on the device (bring-up and
+# debugging); see yocto/SPEC.md section 3a. Keep them out of a production image.
 IMAGE_INSTALL:append = " \
     kernel-modules \
     alsa-utils \
     vim \
+    evtest \
+    iproute2 \
+    iw \
+    rfkill \
+    wireless-regdb-static \
+    usbutils \
+    i2c-tools \
+    libgpiod-tools \
+    userland \
+    strace \
+    tcpdump \
+    ethtool \
+    htop \
+    less \
+    openssh-sftp-server \
+    tzdata \
     softphone \
     softphone-wifi \
     ca-certificates \
