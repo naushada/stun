@@ -1,100 +1,75 @@
 # Verifying the softphone on a Raspberry Pi 3B
 
-Status: **a plan. None of these steps has been run on a Pi.** Note what differs
-and correct this page. Background: [yocto/SPEC.md](../yocto/SPEC.md),
-[softphone/SPEC.md](../softphone/SPEC.md).
+Status: **partly done on the real Pi, with the Yocto image** (results at the end).
+Everything runs **natively on the Pi** (plain programs under systemd): there is no
+Docker or Podman on the device. Containers are used only on the Mac, for builds
+and tests. Background: [yocto/SPEC.md](../yocto/SPEC.md),
+[softphone/SPEC.md](../softphone/SPEC.md), [remote-ui](remote-ui.md) (commands).
 
-Use Raspberry Pi OS Lite **64-bit** for these checks; the Yocto image does not
-exist yet. Needed: a USB headset or sound card (the Pi has no microphone input),
-network, SSH, and Docker (`sudo apt install docker.io`).
+Needed: the image flashed to an SD card, a **5 V 2.5 A power supply** (a weaker
+one makes the Pi reset and drop off the network: seen repeatedly), a USB headset
+or sound card (the Pi has no microphone input), Ethernet, and SSH from the Mac.
+The development image lets `root` log in with no password: use only on a trusted
+network.
 
-## 1. Basics
-
-```bash
-uname -m            # aarch64
-timedatectl         # "System clock synchronized: yes" (certificates need it)
-```
-
-## Copy the settings to the Pi
-
-From the machine that has `~/.sip/peers.env`, with SSH access to the Pi:
+## 1. Image and basics
 
 ```bash
-scripts/provision-pi.sh -n -s VPS_IP:5080 PI_USER@PI    # show, without connecting
-scripts/provision-pi.sh    -s VPS_IP:5080 PI_USER@PI
+yocto/build.sh && yocto/flash-sd.sh          # on the Mac; see the command reference in remote-ui.md
+ssh root@PI 'uname -m; date; dmesg | grep -ci undervoltage'     # aarch64; a sensible date; 0 undervoltage events
 ```
 
-It writes `~/softphone-data/softphone.env`, readable by that user only. Use the
-file in step 4 with `--env-file ~/softphone-data/softphone.env` in place of the
-two `-e` options. `-i` also copies the image (step 3), and `-f PI_USER@OLD_PI`
-moves the saved SIP and Wi-Fi logins when replacing a device. All options:
-`scripts/provision-pi.sh -h`.
-
-Not covered: installing packages, Wi-Fi and audio configuration of the system,
-and starting the softphone at boot. Those belong to the production image.
+Certificates need the right time. Programs in the image: `/usr/bin/sip-client`,
+`softphone-launcher`, `wifi-helper`, and configuration in `/usr/share/stun/config/`.
 
 ## 2. Peer list
 
 ```bash
-curl -i -u softphone https://yourname.duckdns.org/peers.txt
+curl -i -u softphone https://yourname.duckdns.org/peers.txt     # from the Mac
 ```
 
 Expect `200`, and one line per registered user
 (see [the peer list service](../server/peerlist/README.md)).
 
-## 3. Programs
+## 3. SIP registration
 
-The Pi has 1 GB of memory: build on an ARM64 machine (an Apple Silicon Mac
-produces ARM64 images) and copy the image over.
+On the Pi (an interactive terminal: the client needs a pipe or terminal as input):
 
 ```bash
-podman build -t sofia:latest .                              # on the Mac
-podman save sofia:latest | ssh PI_USER@PI 'sudo docker load'
+SIP_SERVER=VPS_NAME:5080 SIP_ACCOUNT_FILE=/var/lib/softphone/account.lua \
+  sip-client -c /usr/share/stun/config/sip-device.lua -a control
 ```
 
-## 4. SIP registration
+Expect `NEED_ACCOUNT` the first time. Either type `ACCOUNT bob <password>` (it
+shows on screen), or enrol with an activation code
+([ENROLLMENT.md](../softphone/ENROLLMENT.md)); then expect `REGISTERED`. Run it
+again: it registers by itself. The login is saved in `/var/lib/softphone/account.lua`
+(root only).
 
-On the Pi, with no password on the command line:
-
-```bash
-mkdir -p ~/softphone-data && chmod 700 ~/softphone-data
-sudo docker run --rm -it --network host -v ~/softphone-data:/data \
-  -e SIP_SERVER=VPS_IP:5080 -e SIP_ACCOUNT_FILE=/data/account.lua \
-  sofia:latest ./build/sip-client -c config/sip-device.lua -a control
-```
-
-Expect `NEED_ACCOUNT` the first time. Type `ACCOUNT bob <password>` (it shows on
-screen) and expect `REGISTERED`. Run it again: it should register by itself.
-
-## 5. Sound
+## 4. Sound
 
 ```bash
-arecord -l; aplay -l                       # is the headset listed?
+arecord -l; aplay -l                       # is the headset listed? (card 1 here)
 arecord -d 5 -f cd test.wav && aplay test.wav
 ```
 
-Then repeat step 4 adding `--device /dev/snd -e AUDIO_DEVICE=default`, and call
-another client with `CALL sip:alice@VPS_IP:5080`. Check both directions and
-that the log shows `microphone opened`. Only the system default device can be
-chosen, so the headset may have to be made the default.
+The image sets the headset as the ALSA default in `/etc/asound.conf`, so
+`AUDIO_DEVICE=default` uses it. Call another client with
+`CALL sip:alice@VPS_NAME:5080` and check both directions and that the log shows
+`microphone opened`. If the voice is quiet, raise the capture gain:
+`amixer -c 1 sset Headset capture 5` (0 to 8; use `capture`, not `cap`, which
+also changes playback).
 
-## 6. Wi-Fi
+## 5. Wi-Fi
 
-Keep a wired connection meanwhile: this changes the Pi's Wi-Fi.
+Keep Ethernet connected meanwhile. The Pi 3B has **2.4 GHz only**.
 
-`wifi-helper` needs `wpa_supplicant`'s control socket. Raspberry Pi OS normally
-manages Wi-Fi with NetworkManager, which does not offer it as needed: stop it
-for `wlan0` and run `wpa_supplicant` with this in its configuration:
-
-```text
-ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev
-```
+The image runs `wpa_supplicant@wlan0` with a base configuration written at boot
+(`/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, control socket for root only).
+Then `wifi-helper` works with its defaults:
 
 ```bash
-mkdir -p ~/softphone-data
-sudo docker run --rm -it --network host \
-  -v /run/wpa_supplicant:/run/wpa_supplicant -v /tmp:/tmp -v ~/softphone-data:/data \
-  sofia:latest ./build/wifi-helper -i /run/wpa_supplicant/wlan0 -f /data/wifi.lua
+wifi-helper          # type the commands below; the saved network is /var/lib/softphone/wifi.lua
 ```
 
 | Type | Expect |
@@ -104,24 +79,29 @@ sudo docker run --rm -it --network host \
 | `CONNECT <hex> <password>` | `CONNECTED`; with a wrong password `FAILED wrong password` |
 | `USE_SAVED` | `CONNECTED` |
 
-Hex of a network name: `printf 'name' | xxd -p`. The helper does not request an
-IP address: check with `ip addr show wlan0` that a DHCP client does.
+Hex of a network name: `printf 'name' | xxd -p`. The helper does not ask for an
+IP address; `systemd-networkd` does: check with `ip addr show wlan0`. The screen
+does all this with a list and a password prompt, also from the Mac
+([remote-ui](remote-ui.md)).
+
+## 6. Starting at boot
+
+The image has `softphone.service` (runs the client unattended, waits for the
+server name to resolve, restarts if it ends) and `softphone-wifi-connect.service`
+(joins the saved network), and keeps a 50 MB journal across reboots:
+`journalctl -u softphone`. Not yet tested: see the results.
 
 ## 7. Wheel
 
-```bash
-sudo apt install evtest && sudo evtest
-```
-
-Rolling and pressing should give the events listed in
-[yocto/SPEC.md §7](../yocto/SPEC.md).
+Not done. The image has no `evtest` yet; add it to the image to check which
+events a knob or encoder produces, against [yocto/SPEC.md §7](../yocto/SPEC.md).
 
 ## 8. The screen
 
-Not covered yet: Java 25 with JavaFX on the Pi, and which display stack runs it,
-are still open. Until then the user interface is tested in containers
-(`softphone/e2e/run.sh`). The screen can also run on another machine while the
-client runs on the Pi: [remote-ui](remote-ui.md).
+Java is not on the Pi yet, and the display stack is open. Meanwhile the screen
+runs on the Mac (in a browser or as a native window) with the client on the Pi:
+[remote-ui](remote-ui.md). The interface is also tested in containers
+(`softphone/e2e/run.sh`).
 
 ## Ideas, not started
 
@@ -135,12 +115,27 @@ client runs on the Pi: [remote-ui](remote-ui.md).
   is the production path. A cheap first check: does the router support hairpin
   NAT (UDP from the Pi to the router's public address)?
 
+## Older route, not used: Raspberry Pi OS with Docker
+
+The first plan was Raspberry Pi OS Lite 64-bit with Docker (`sudo apt install
+docker.io`), the `sofia` image copied over (`podman save sofia:latest | ssh
+PI 'sudo docker load'`) and the programs run in containers
+(`docker run --network host -v ~/softphone-data:/data ... ./build/sip-client ...`,
+`--device /dev/snd` for sound, `-v /run/wpa_supplicant:/run/wpa_supplicant`
+for `wifi-helper`). `scripts/provision-pi.sh` copies settings to such a Pi. It was
+replaced by the Yocto image, where the programs are native; the steps above
+replace this route. Keep it only as a way to try something on a stock Pi.
+
 ## Record the results
 
 | Check | Date | Result |
 |---|---|---|
-| Peer list | | |
-| Registration | | |
-| Sound, both directions | | |
-| Wi-Fi | | |
-| Wheel | | |
+| Image boots, Ethernet, SSH | 2026-12-05 | Yes (Yocto image, `raspberrypi3-64`) |
+| Peer list | 2026-12-06 | Yes: served to the screen; the enrolled Pi shows by its device name |
+| Registration | 2026-12-06 | Yes: with a typed login, and by activation (own login, `CONFIRMED`) |
+| Sound, both directions | 2026-12-06 | Yes: Jabra headset detected, local record and play, call with `alice` both ways, clear. Microphone was quiet at gain 2, raised to 5. `capture_dry` shows about 30% of ticks without microphone data: **open** |
+| Wi-Fi | 2026-12-06 | Yes: scan, connect to a 2.4 GHz WPA2 network, address from the router, saved. Reconnect after a reboot **not tested** |
+| Starting at boot (`softphone.service`) | | Not tested: the image is being built; the Pi reset repeatedly on a weak power supply |
+| Wheel | | Not done |
+| Screen on the Pi itself | | Not done (screen runs on the Mac) |
+
