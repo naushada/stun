@@ -4,6 +4,7 @@
 #include "lua_config.h"
 #include "unix_dgram.h"
 
+#include <openssl/evp.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -55,6 +56,28 @@ int digit(char c) {
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
+}
+
+// The key that wpa_supplicant derives from a WPA2 passphrase: PBKDF2 with
+// HMAC-SHA1, the network name as salt, 4096 rounds, 256 bits, as 64 hex digits.
+// Saved in place of the passphrase, so the passphrase itself is not kept.
+// Empty on failure. (WPA3 needs the passphrase itself; it cannot be derived.)
+std::string derive_key(const std::string& passphrase, const std::string& ssid_hex) {
+    std::string ssid;
+    for (std::size_t i = 0; i + 1 < ssid_hex.size(); i += 2)
+        ssid.push_back(static_cast<char>(digit(ssid_hex[i]) * 16 + digit(ssid_hex[i + 1])));
+    unsigned char key[32];
+    if (PKCS5_PBKDF2_HMAC_SHA1(passphrase.data(), static_cast<int>(passphrase.size()),
+                               reinterpret_cast<const unsigned char*>(ssid.data()),
+                               static_cast<int>(ssid.size()), 4096, sizeof key, key) != 1)
+        return "";
+    static const char digits[] = "0123456789abcdef";
+    std::string hex;
+    for (unsigned char b : key) {
+        hex.push_back(digits[b >> 4]);
+        hex.push_back(digits[b & 15]);
+    }
+    return hex;
 }
 
 // Undo wpa_supplicant's escaping of a network name.
@@ -321,9 +344,14 @@ private:
             report_scan();
         } else if (state_ == State::Connecting && has("CTRL-EVENT-CONNECTED")) {
             state_ = State::Idle;
+            std::string secret = joining_.password;
+            if (joining_.security == "WPA-PSK" && secret.size() != 64) {
+                const std::string key = derive_key(secret, joining_.ssid);
+                if (!key.empty()) secret = key;  // else keep the passphrase: still works
+            }
             if (!framework::lua_file::write_table(options_.saved, "wifi",
                                                   {{"ssid", joining_.ssid},
-                                                   {"password", joining_.password},
+                                                   {"password", secret},
                                                    {"security", joining_.security}}))
                 emit("ERROR cannot save the network");
             emit("CONNECTED");

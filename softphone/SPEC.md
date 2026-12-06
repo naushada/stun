@@ -238,7 +238,10 @@ UI ──pipes──▶ wifi-helper ──control socket──▶ wpa_supplicant
   `CONNECTED`, `FAILED <text>`, `ERROR <text>`, `NEED_NETWORK` (nothing saved). Hex because a network name can
   hold any bytes.
 - The network is saved with `lua_file::write_table()` (owner only), and only
-  after it has connected. `wpa_supplicant` does not save it itself.
+  after it has connected. For a WPA2 network the
+  file holds the 64-digit key derived from the password (PBKDF2-HMAC-SHA1, the
+  network name as salt, 4096 rounds), not the password. A WPA3 (SAE) network
+  needs the password itself, so that one is saved as typed. `wpa_supplicant` does not save it itself.
 - The UI shows this screen before the SIP login: pick a network with the wheel,
   then type its password. The list also offers the saved network, "Scan again"
   and "Skip Wi-Fi" (for a wired device).

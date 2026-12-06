@@ -101,8 +101,9 @@ the relay's port (default 7777). The client's log appears in the terminal where
 - **Wi-Fi:** the screen's Wi-Fi helper also runs on the Pi, over the same relay
   (`pi-client.sh wifi`; the relay starts `wifi-helper` over ssh, one at a time).
   The password typed on the screen passes through the relay (hidden in `TRACE`
-  output) and `wifi-helper` keeps it in `/var/lib/softphone/wifi.lua`, root only
-  but **in plain text**. A saved network is re-applied by the UI at its start
+  output) and `wifi-helper` keeps it in `/var/lib/softphone/wifi.lua`, root only;
+  for a WPA2 network it holds the derived key, not the password (a WPA3 network
+  needs the password itself). A saved network is re-applied by the UI at its start
   (`USE_SAVED`); a device that boots with no UI does not reconnect by itself yet.
 - The screen is a software-drawn window in a virtual display, not the Pi's
   screen: it says nothing about how the UI performs on the Pi's hardware.

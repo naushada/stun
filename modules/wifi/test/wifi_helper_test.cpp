@@ -116,7 +116,11 @@ private:
                 if (silent) continue;
                 const bool open = network_["key_mgmt"] == "NONE";
                 const std::string quoted = "\"" + right_password + "\"";
-                if (open || network_["psk"] == quoted || network_["sae_password"] == quoted)
+                // the key derived from "right pass" for the network "home"
+                const std::string derived_home =
+                    "3d5e6c07041f31b9eee8a5a88a3c063df5116260a361429bec72b56dafe14d6e";
+                if (open || network_["psk"] == quoted || network_["psk"] == derived_home ||
+                    network_["sae_password"] == quoted)
                     send("<3>CTRL-EVENT-CONNECTED - Connection to aa completed");
                 else
                     send("<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 reason=WRONG_KEY");
@@ -240,7 +244,9 @@ void test_connect_and_save() {
         CHECK(wpa.selected().at("ssid") == hex("home"));
         CHECK(wpa.selected().at("key_mgmt") == "WPA-PSK");
         CHECK(dir.network().at("ssid") == hex("home"));
-        CHECK(dir.network().at("password") == "right pass");
+        // the passphrase is not kept: the derived key is (PBKDF2, "home", "right pass")
+        CHECK(dir.network().at("password") ==
+              "3d5e6c07041f31b9eee8a5a88a3c063df5116260a361429bec72b56dafe14d6e");
         struct stat info {};
         CHECK(::stat(dir.saved().c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
 
