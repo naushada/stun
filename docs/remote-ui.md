@@ -49,6 +49,50 @@ and `pi-client.sh` is such a command. When the UI exits, the relay ends and the
 client on the Pi gets end of file, hangs up and unregisters. When the client on
 the Pi ends, the UI sees the pipe close, as with a local client.
 
+## The data path, hop by hop
+
+No file descriptor crosses a machine: each hop **copies bytes** from one stream
+to the next, so the client on the Pi sees an ordinary pipe.
+
+```text
+Java UI ──stdout──▶ [commands pipe] ──▶ pi-client.sh (stdin)
+                                          │ cat copies lines
+                                          ▼
+                                   TCP socket (fd 3)        container → this machine
+                                          ▼
+                              pi-relay.py
+                                          │ two coroutines copy lines
+                                          ▼
+                              ssh -T root@pi "sip-client ... -a control"
+                                          ▼  one encrypted TCP connection (an SSH channel)
+                              sshd on the Pi ──▶ sip-client (stdin, stdout: pipes)
+```
+
+The events travel the same way in the opposite direction.
+
+1. **Launcher:** unchanged. It makes its two pipes and starts `bash pi-client.sh`
+   as the "client": that script's stdin is the `commands` pipe and its stdout the
+   `events` pipe, as `sip-client`'s would be.
+2. **`pi-client.sh`:** `exec 3<>/dev/tcp/host/port` opens the socket (a bash
+   feature; the image has no `nc`). It sends one line, `<token> <role>`. Then
+   `cat <&3 &` copies socket to stdout (events), and `cat <&4 >&3 &` copies stdin
+   (commands) to the socket. A background job in a script gets `/dev/null` as
+   stdin, so the real stdin is first saved as fd 4 with `exec 4<&0`. `wait -n`
+   returns when either copier ends, and the other is then killed, so the launcher
+   sees the "client" exit.
+3. **`pi-relay.py`:** checks the token, starts `ssh -T` with its stdin and stdout
+   as pipes, and copies whole lines both ways.
+4. **ssh:** carries the remote program's stdin and stdout as one channel. `-T`
+   means no terminal, so `sip-client` gets pipes, which pass its "pipe or
+   terminal" check (`/dev/null` fails it).
+
+Two things travel on their own: the client's **stderr** (the log) goes through
+ssh to the terminal where `run-pi.sh` runs, and **end of file** travels by
+closing. When the UI exits, `pi-client.sh` ends, the relay closes `ssh.stdin`,
+the client on the Pi reads end of file, hangs up and unregisters: the same
+shutdown as with a local launcher. Because the protocol is lines, the relay can
+copy line by line and hide `ACCOUNT`, `CONNECT` and similar lines in its trace.
+
 ## Why a relay and not a plain ssh from the container
 
 On a Mac, the container runs in a virtual machine (Podman). Checked on this
