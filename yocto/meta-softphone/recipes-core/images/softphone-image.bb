@@ -11,9 +11,11 @@ EXTRA_IMAGE_FEATURES ?= "debug-tweaks"
 
 # softphone: the SIP client, launcher and Wi-Fi helper. softphone-wifi: Wi-Fi on wlan0.
 # kernel-modules brings the USB audio driver; alsa-utils gives arecord/aplay.
+# vim: an editor for working on the device (development convenience).
 IMAGE_INSTALL:append = " \
     kernel-modules \
     alsa-utils \
+    vim \
     softphone \
     softphone-wifi \
     ca-certificates \

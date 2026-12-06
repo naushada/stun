@@ -1,0 +1,13 @@
+[Unit]
+Description=Join the saved Wi-Fi network
+After=wpa_supplicant@wlan0.service
+Wants=wpa_supplicant@wlan0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/softphone-wifi-connect
+# Failing here must not hold anything back: the wired network may be enough.
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Softphone SIP client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/softphone/softphone.env
+ExecStart=/usr/libexec/softphone-run
+Restart=always
+RestartSec=5
+# Keeps the saved login private and the state directory present.
+StateDirectory=softphone
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

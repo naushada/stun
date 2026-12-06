@@ -1,0 +1,23 @@
+#!/bin/sh
+# Start the SIP client for a device with no screen attached.
+#
+# - Waits until the SIP server's name resolves: the client tries once and then
+#   waits for a long time when the name does not resolve (no network at boot).
+# - The client reads its commands from stdin and needs a pipe there; under
+#   systemd stdin is /dev/null, which makes it exit. A FIFO opened for reading
+#   and writing is a pipe that never ends and never blocks.
+# - Its stdout is not kept: events on it include a login (DEVICE line). The log
+#   goes to stderr or syslog, as chosen in /etc/softphone/softphone.env.
+#
+# With a saved login (/var/lib/softphone/account.lua) it registers by itself and
+# retries when the server cannot be reached. Without one it waits for a login:
+# nothing enrols a device without a screen yet.
+host=${SIP_SERVER%:*}
+echo "waiting for the name $host to resolve"
+until nslookup "$host" >/dev/null 2>&1; do sleep 3; done
+echo "starting the SIP client for $SIP_SERVER"
+
+fifo=/run/softphone/commands
+mkdir -p /run/softphone
+[ -p "$fifo" ] || mkfifo -m 600 "$fifo" || exit 1
+exec /usr/bin/sip-client -c /usr/share/stun/config/sip-device.lua -a control 0<>"$fifo" >/dev/null

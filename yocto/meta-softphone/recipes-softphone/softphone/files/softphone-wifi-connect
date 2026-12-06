@@ -1,0 +1,12 @@
+#!/bin/sh
+# Join the saved Wi-Fi network at boot, with no screen: the same step the screen
+# takes at its start (USE_SAVED). Does nothing if no network was saved.
+[ -f /var/lib/softphone/wifi.lua ] || exit 0
+n=0
+until [ -S /run/wpa_supplicant/wlan0 ]; do
+    n=$((n + 1))
+    [ "$n" -ge 30 ] && { echo "no wpa_supplicant control socket"; exit 1; }
+    sleep 1
+done
+# The helper answers and then waits for more commands: give it time, then quit.
+{ echo USE_SAVED; sleep 25; echo QUIT; } | /usr/bin/wifi-helper
