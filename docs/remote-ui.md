@@ -105,6 +105,16 @@ the relay's port (default 7777). The client's log appears in the terminal where
 - The screen is a software-drawn window in a virtual display, not the Pi's
   screen: it says nothing about how the UI performs on the Pi's hardware.
 
+## Production builds do not use `~/.sip`
+
+`~/.sip` (`peers.env`, `alice.env`, ...) holds development logins on the
+developer's machine. `run-pi.sh`, `run.sh`, `launch.sh` and `docker-compose.yml`
+read it; **the image build must not**. The Yocto build packs only tracked
+repository files, and nothing under `yocto/` refers to `~/.sip`. A production
+device gets its logins from enrolment and keeps them in
+`/var/lib/softphone/account.lua` (root only). Keep it so: no login file, shared
+password or `.env` file belongs in the repository or in an image.
+
 ## Record the results
 
 | Check | Date | Result |
@@ -115,4 +125,5 @@ the relay's port (default 7777). The client's log appears in the terminal where
 | Call from the screen | 2026-12-06 | Yes: `CALL`, `CONNECTED`, `HANGUP`, "Call ended: hung up"; 15.6 s, 785 packets sent and 778 received on the Pi |
 | Audio both ways, heard by a person | | Not done: nobody was at the headset |
 | Hang up from the screen | 2026-12-06 | Yes |
+| Activation of a fresh Pi (serial 00000000cbc8edf5, saved login removed) | 2026-12-06 | Yes: `NEED_ACCOUNT`, `ENROL`, registered under the serial, `CONFIRMED`; login saved root-only with `confirmed = "yes"`; the peer list shows the device name. A call from the new account was not repeated |
 | Microphone capture on the Pi | 2026-12-06 | **Open:** `capture_dry=237` (about 4.7 s of 15.6 s without microphone data), where the earlier command-line call had no such gaps. Repeat before trusting; the Pi had just booted and had reported undervoltage |
