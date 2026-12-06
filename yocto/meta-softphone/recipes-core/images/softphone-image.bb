@@ -27,7 +27,6 @@ IMAGE_INSTALL:append = " \
     libgpiod-tools \
     userland \
     strace \
-    tcpdump \
     ethtool \
     htop \
     less \

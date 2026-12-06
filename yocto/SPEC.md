@@ -67,7 +67,7 @@ against the pinned layers (poky, meta-openembedded, meta-raspberrypi).
 | `usbutils` | `lsusb`: the headset and later USB parts | next image |
 | `i2c-tools`, `libgpiod-tools` | bring-up of an encoder, GPS and I2C parts | next image |
 | `userland` | `vcgencmd get_throttled`: read the undervoltage state directly | next image |
-| `strace`, `tcpdump`, `ethtool`, `htop`, `less` | debugging on the device | next image |
+| `strace`, `ethtool`, `htop`, `less` | debugging on the device | next image |
 | `openssh-sftp-server` | `scp` and `sftp` to the device | next image |
 | `tzdata` | time zones | next image |
 
@@ -83,6 +83,9 @@ drop them (and `debug-tweaks`, which allows root login without a password).
 - **`mesa`, `weston`, `kmscube`:** the same graphics stack decision.
 - **Java and JavaFX:** only if the Java screen is to run on the device; the web
   UI would make it unnecessary. See [remote-ui](../docs/remote-ui.md).
+- **`tcpdump`:** it is in `meta-networking`, a part of meta-openembedded that is
+  not added to the build. Add that layer if packet captures on the device are needed
+  (captures can also be made on the Mac or the server).
 - **`chrony`:** `systemd-timesyncd` should already keep the time; to be checked
   on a booted image before adding a second time service.
 
