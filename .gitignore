@@ -22,3 +22,6 @@
 
 # Yocto build output
 /yocto/build/
+
+# macOS bundle of the softphone screen (softphone/ui/mac/build.sh)
+/softphone/ui/mac/out/

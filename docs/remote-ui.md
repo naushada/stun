@@ -93,6 +93,63 @@ the client on the Pi reads end of file, hangs up and unregisters: the same
 shutdown as with a local launcher. Because the protocol is lines, the relay can
 copy line by line and hide `ACCOUNT`, `CONNECT` and similar lines in its trace.
 
+## The screen as a native Mac window (no browser, nothing installed)
+
+Status: **written, not yet run on a Mac.** The browser route above stays the
+tested reference.
+
+Instead of a virtual screen shown in a browser, the Java screen can run as a
+normal window on the Mac. **Nothing is installed on the Mac**: a separate
+container builds a self-contained folder, and only that folder is copied out.
+
+```sh
+softphone/ui/mac/build.sh                                        # needs only Podman
+softphone/ui/mac/out/softphone-ui/softphone-mac 192.168.1.10 in-media.duckdns.org:5080
+```
+
+What `build.sh` does (`softphone/ui/mac/Containerfile`):
+
+| Step | Where | Result |
+|---|---|---|
+| Compile the UI (warnings are errors) | container | `app/` (the classes are the same on every system) |
+| Download the macOS JavaFX jars | container | `fx/` |
+| Download the macOS JDK (Eclipse Temurin) of the container JDK's version | container | `runtime/`, a Java for macOS, as the vendor signed it (not cut down: the macOS JDK has no `jmods` for `jlink`; a few hundred MB) |
+| Add the runner and checksums | container | `softphone-mac`, `SHA256SUMS` |
+| `podman cp` the folder out, check that `runtime/bin/java` is a macOS program | Mac | `softphone/ui/mac/out/softphone-ui/` |
+
+The compiled classes are the same on every system, and the Java and JavaFX for
+macOS are only downloaded, so a Linux container can assemble the folder. The
+architecture is taken from `uname -m` (`arm64` or `x86_64`). The container cannot run or show
+the result: the first run is on the Mac.
+
+`softphone-mac` (Python 3, standard library only) replaces the launcher and the
+relay on the Mac: it starts the screen with the bundled Java and
+`ssh root@pi sip-client ...`, and copies the pipes between them, as in the
+[data path](#the-data-path-hop-by-hop). **No port is opened on the Mac**, so the
+"relay listens on all addresses" caveat below does not apply to this route. The
+Wi-Fi screen's helper is `ssh root@pi wifi-helper`, started by the screen itself.
+It reads `~/.sip/peers.env` for the peer list and supports `TRACE=1`.
+
+### Guard rails: nothing is installed or built on the Mac
+
+- **Rule** (`AGENTS.md`): no compilers, CMake or npm on the host; everything
+  builds in a container.
+- **`softphone/ui/mac/check-host-clean.sh`** reads the scripts that run on the
+  Mac (`build.sh`, `run-mac.py`, `softphone/try/run-pi.sh`, `pi-relay.py`) and
+  fails if one runs a package manager or build tool (`brew`, `pip`, `npm`,
+  `apt`, `cmake`, `make`, `gcc`, `clang`, `javac`, `jlink`, `mvn`, `gradle`,
+  `cargo`, `sudo`) or a Java from the system, or if `build.sh` writes into
+  `/usr`, `/opt`, `/Library`, `/Applications` or `/etc`. `build.sh` runs it first.
+  It is a text check, not a sandbox: it catches the usual slips, and it was
+  tried against a script with `brew install` and `npm ci`.
+- **The runner** uses only the Java inside the folder, never one from the system,
+  checks every file against `SHA256SUMS` before starting, keeps JavaFX's cache
+  inside the folder (`-Djavafx.cachedir`), and starts the screen with a minimal
+  environment.
+- **Limits:** the folder is not code-signed. Files copied out of a container carry
+  no download mark, so macOS should not block it, but that is not yet verified.
+  JavaFX unpacks its native libraries into `cache/` inside the folder.
+
 ## Why a relay and not a plain ssh from the container
 
 On a Mac, the container runs in a virtual machine (Podman). Checked on this

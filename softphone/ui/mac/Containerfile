@@ -1,0 +1,59 @@
+# Builds the softphone screen as a self-contained macOS bundle, inside this
+# container: nothing is installed on the Mac. Run softphone/ui/mac/build.sh.
+#
+#   UI classes   compiled here (they are the same on every system)
+#   runtime/     the macOS JDK (Eclipse Temurin), as published and signed by its
+#                vendor. It is not cut down: the macOS JDK has no jmods for jlink.
+#   fx/          the macOS JavaFX jars
+#
+# The build runs on Linux, so the result cannot be run or looked at here: the
+# first run is on the Mac. MAC_ARCH is aarch64 (Apple silicon) or x64 (Intel).
+FROM eclipse-temurin:25-jdk AS build
+
+ARG JAVAFX_VERSION=25
+ARG MAC_ARCH=aarch64
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+# JavaFX for macOS. The jars hold the native libraries.
+RUN set -e; \
+    case "$MAC_ARCH" in aarch64) os=mac-aarch64 ;; x64) os=mac ;; *) exit 1 ;; esac; \
+    mkdir -p /fx; \
+    for m in base graphics controls; do \
+        curl -fsSL -o /fx/javafx-$m.jar \
+          "https://repo1.maven.org/maven2/org/openjfx/javafx-$m/$JAVAFX_VERSION/javafx-$m-$JAVAFX_VERSION-$os.jar"; \
+    done
+
+# The macOS JDK of the same version as this container's JDK.
+RUN set -e; \
+    ver=$(sed -n 's/^SEMANTIC_VERSION="\(.*\)"/\1/p' "$JAVA_HOME/release"); ver=${ver%%-*}; \
+    echo "macOS JDK $ver ($MAC_ARCH)"; \
+    curl -fsSL -o /jdk-mac.tar.gz \
+      "https://api.adoptium.net/v3/binary/version/jdk-${ver}/mac/${MAC_ARCH}/jdk/hotspot/normal/eclipse"; \
+    mkdir /jdk-mac && tar -xzf /jdk-mac.tar.gz -C /jdk-mac --strip-components=1; \
+    test -x /jdk-mac/Contents/Home/bin/java
+
+WORKDIR /ui
+COPY src ./src
+
+# Compile (against the macOS jars: only the API is used here), then add the
+# style sheet.
+RUN mkdir -p /out/softphone-ui/app && \
+    javac --module-path /fx --add-modules javafx.controls -Xlint:all -Werror \
+        -d /out/softphone-ui/app $(find src -name '*.java') && \
+    cp src/softphone/softphone.css /out/softphone-ui/app/softphone/
+
+# The JDK's Home folder is the runtime; drop what the screen never uses.
+RUN cp -a /jdk-mac/Contents/Home /out/softphone-ui/runtime && \
+    rm -rf /out/softphone-ui/runtime/man /out/softphone-ui/runtime/lib/src.zip \
+           /out/softphone-ui/runtime/include
+
+RUN mkdir -p /out/softphone-ui/cache && cp -r /fx /out/softphone-ui/fx
+COPY mac/run-mac.py /out/softphone-ui/softphone-mac
+RUN chmod 755 /out/softphone-ui/softphone-mac && \
+    (cd /out && find softphone-ui -type f -exec sha256sum {} + | sort -k2 > /SHA256SUMS) && \
+    mv /SHA256SUMS /out/softphone-ui/SHA256SUMS
+
+# Nothing else: the build copies /out/softphone-ui out of this image.
+FROM scratch
+COPY --from=build /out/softphone-ui /softphone-ui
