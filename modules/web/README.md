@@ -7,6 +7,9 @@ container and was tried with the real `sip-client` there (it reported
 `NEED_ACCOUNT`). It has **not** been tried on the Pi or with a real call, and
 the page has been looked at by nobody yet.
 
+The plan to turn this into the product screen is a task:
+[docs/tasks/web-ui.md](../../docs/tasks/web-ui.md).
+
 ```text
 browser ──HTTP──▶ web-bridge ──stdin/stdout pipes──▶ sip-client -a control
                   (127.0.0.1)   lines of softphone/SPEC.md section 4
