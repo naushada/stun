@@ -1,0 +1,19 @@
+#!/bin/sh
+# Apply the Wi-Fi settings that flash-sd.sh left on the boot partition, once.
+# The file holds a ready-made wpa_supplicant network block (the password as a
+# derived key, not the password itself). It is moved to a file only root can
+# read, and the copy on the boot partition is overwritten and removed.
+seed=/boot/wifi-seed.conf
+dst=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+
+[ -f "$seed" ] || exit 0
+umask 077
+mkdir -p /etc/wpa_supplicant
+{
+    echo "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev"
+    echo "update_config=1"
+    cat "$seed"
+} > "$dst.new" && mv "$dst.new" "$dst" || exit 1
+: > "$seed"
+rm -f "$seed"
+sync

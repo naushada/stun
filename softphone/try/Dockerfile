@@ -13,5 +13,5 @@ COPY --from=ui /ui/src /ui/src
 RUN /opt/java/bin/javac --module-path /opt/javafx --add-modules javafx.controls -d /opt/softphone \
         /ui/src/softphone/*.java && \
     cp /ui/src/softphone/softphone.css /opt/softphone/softphone/
-COPY start.sh /start.sh
+COPY start.sh pi-client.sh /
 CMD ["sh", "/start.sh"]

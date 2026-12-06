@@ -120,7 +120,20 @@ Rolling and pressing should give the events listed in
 
 Not covered yet: Java 25 with JavaFX on the Pi, and which display stack runs it,
 are still open. Until then the user interface is tested in containers
-(`softphone/e2e/run.sh`).
+(`softphone/e2e/run.sh`). The screen can also run on another machine while the
+client runs on the Pi: [remote-ui](remote-ui.md).
+
+## Ideas, not started
+
+- **Calls without rtpengine on the same network (2026-12-06, not done).** Kamailio
+  sends all call audio through rtpengine. Both clients advertise their public
+  (STUN) address, so a direct call between two devices behind one router would
+  need hairpin NAT on the router. A device in a container on a Mac sits behind a
+  further NAT (`192.168.127.x`) and cannot be reached directly. It would need: a
+  Kamailio rule to skip rtpengine (on the VPS), a second device on the LAN, and
+  perhaps the local address in the call setup. Judged low priority: rtpengine
+  is the production path. A cheap first check: does the router support hairpin
+  NAT (UDP from the Pi to the router's public address)?
 
 ## Record the results
 

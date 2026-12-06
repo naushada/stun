@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply the Wi-Fi settings left on the boot partition
+RequiresMountsFor=/boot
+ConditionPathExists=/boot/wifi-seed.conf
+Before=wpa_supplicant@wlan0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/softphone-wifi-seed
+
+[Install]
+WantedBy=multi-user.target

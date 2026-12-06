@@ -1,0 +1,118 @@
+# The softphone screen on one machine, the SIP client on a Pi
+
+Status: **built and partly tested.** The relay, its token check and the path from
+the container to it were tried. The whole chain with a real Pi (screen, SIP
+registration, call) has **not** been run yet: record the result at the end.
+For development only: see "Limits and security".
+
+## Why this works
+
+The softphone is two programs joined by text through two pipes
+([softphone/SPEC.md](../softphone/SPEC.md) sections 2 and 4, and the
+[launcher](../softphone/launcher/README.md)):
+
+```text
+UI (Java) ── commands: CALL, HANGUP, ACCOUNT ... ──▶ SIP client
+UI (Java) ◀── events: REGISTERED, RINGING, CONNECTED ... ── SIP client
+```
+
+The UI never touches audio or SIP. The client never draws anything. So the
+client can run somewhere else, as long as the same lines travel between them.
+That lets us test the full user interface before the Pi has Java or a screen,
+and use the Pi's real headset and network for the call.
+
+## The pieces
+
+```text
+ This machine (Mac)                                         Raspberry Pi
+┌────────────────────────────────────────────┐
+│ container softphone-try                    │
+│   launcher ─┬─ Java UI ── shown in browser │
+│             └─ pi-client.sh ──TCP──┐       │
+└────────────────────────────────────┼───────┘
+                                     ▼
+              pi-relay.py (on the Mac, one connection, token)
+                                     │ ssh
+                                     ▼
+                         sip-client -a control  (on the Pi: SIP, audio, headset)
+```
+
+| File | Role |
+|---|---|
+| `softphone/try/run-pi.sh` | Starts everything. Reads the Pi's serial number, makes a one-time token, starts the relay, runs the container |
+| `softphone/try/pi-relay.py` | On this machine. Accepts **one** connection that starts with the token, runs `sip-client` on the Pi over ssh, and passes lines both ways. Exits when either side ends |
+| `softphone/try/pi-client.sh` | Inside the container, in place of `sip-client`. Passes the launcher's pipes to the relay |
+| `softphone/try/start.sh` | Uses `pi-client.sh` as the client when `PI_RELAY` is set; otherwise the local client as before |
+
+The launcher needs no change: it starts "a client command" and joins its pipes,
+and `pi-client.sh` is such a command. When the UI exits, the relay ends and the
+client on the Pi gets end of file, hangs up and unregisters. When the client on
+the Pi ends, the UI sees the pipe close, as with a local client.
+
+## Why a relay and not a plain ssh from the container
+
+On a Mac, the container runs in a virtual machine (Podman). Checked on this
+machine: it cannot open port 22 on any other machine on the network (the
+router's port 80 works), and it cannot reach a program on the Mac that listens
+only on `127.0.0.1`. It can reach a program on the Mac that listens on all
+addresses. So `ssh` runs on the Mac, and a small relay listening on all
+addresses carries the lines between the container and it.
+
+## Running it
+
+Needs the Pi running the softphone image, on the same network, and `podman`.
+
+```sh
+softphone/try/run-pi.sh 192.168.1.10 in-media.duckdns.org:5080
+```
+
+Open `http://localhost:6080/vnc.html?autoconnect=true`. Peers come from
+`~/.sip/peers.env` if it exists. The Pi's saved login (`/var/lib/softphone/account.lua`)
+is used, so the Pi must already have one.
+
+With the enrolment server as third argument, the screen asks for an activation
+code and uses the Pi's own serial number (read from `/proc/device-tree/serial-number`):
+
+```sh
+softphone/try/run-pi.sh 192.168.1.10 in-media.duckdns.org:5080 https://in-media.duckdns.org
+```
+
+The serial must already be added on the server, with a code
+([ENROLLMENT.md](../softphone/ENROLLMENT.md)). Remove the saved login on the Pi first.
+
+Options (environment): `TRACE=1` prints the protocol lines with logins hidden;
+`SIP_LOG_LEVEL=debug` shows every SIP message in the terminal; `PI_PORT` changes
+the relay's port (default 7777). The client's log appears in the terminal where
+`run-pi.sh` runs, because ssh passes the Pi's error output through.
+
+## Limits and security
+
+- **Development only.** The development image lets `root` log in over SSH with
+  no password. Do not use this on a network you do not trust.
+- **The relay listens on all addresses** of this machine while it runs (because
+  the container can reach it no other way). Protection: a random token that the
+  UI side must send first, **one connection only**, then it exits; it also gives
+  up after 3 minutes if nobody connects. Anyone on the network who learned the
+  token in that time could drive the phone, so run it on a network you trust.
+- The token is passed to the container and the relay as program arguments, so
+  other users of this machine could see it with `ps`.
+- Logins typed on the screen pass through the relay (hidden in `TRACE` output)
+  and are saved on the Pi in `/var/lib/softphone/account.lua`, readable only by root.
+- Other settings of the UI that depend on the device (`SOFTPHONE_WIFI`, the
+  helper that joins a Wi-Fi network) are **not** forwarded: the Wi-Fi screen would
+  act on the container, not the Pi. Use the Pi's own seed
+  (`yocto/provision-wifi.sh`) for now.
+- The screen is a software-drawn window in a virtual display, not the Pi's
+  screen: it says nothing about how the UI performs on the Pi's hardware.
+
+## Record the results
+
+| Check | Date | Result |
+|---|---|---|
+| Relay refuses a wrong token | 2026-12-06 | Yes |
+| Container reaches the relay, lines pass to the Pi side (`ACCOUNT` hidden) | 2026-12-06 | Yes (Pi was off: ssh itself not run) |
+| UI shows registered and the peer list | 2026-12-06 | Yes: "Ready", wheel with alice and bob; the Pi registered as `bob` through the relay |
+| Call from the screen | 2026-12-06 | Yes: `CALL`, `CONNECTED`, `HANGUP`, "Call ended: hung up"; 15.6 s, 785 packets sent and 778 received on the Pi |
+| Audio both ways, heard by a person | | Not done: nobody was at the headset |
+| Hang up from the screen | 2026-12-06 | Yes |
+| Microphone capture on the Pi | 2026-12-06 | **Open:** `capture_dry=237` (about 4.7 s of 15.6 s without microphone data), where the earlier command-line call had no such gaps. Repeat before trusting; the Pi had just booted and had reported undervoltage |

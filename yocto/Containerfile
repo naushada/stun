@@ -1,0 +1,41 @@
+# Yocto build container. Adapted from the iot repository (yocto/Containerfile).
+FROM ubuntu:22.04
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq \
+        gawk wget git diffstat unzip texinfo \
+        gcc g++ make cmake \
+        build-essential chrpath cpio debianutils \
+        iputils-ping python3 python3-pip python3-pexpect \
+        xz-utils locales \
+        zstd liblz4-tool file \
+        libssl-dev libgmp-dev libmpc-dev \
+        zlib1g-dev \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN locale-gen en_US.UTF-8
+ENV LANG=en_US.UTF-8
+
+# Yocto refuses to run as root.
+RUN useradd -m -u 1000 -s /bin/bash builduser
+USER builduser
+WORKDIR /home/builduser/yocto
+# Must exist before the cache volumes are mounted below it.
+RUN mkdir -p /home/builduser/yocto/build
+
+# Layers, pinned (heads of the scarthgap branches on 2026-12-05).
+ARG POKY_REV=0096c7084e2bcfb9f136e827a7fe94920744ac6a
+ARG OE_REV=96c2c78e13ff1b954715ff3c6d26bddd50a02509
+ARG RPI_REV=018d44467c4f09eb63f8ea5e86e85d755250cf89
+RUN set -e; \
+    fetch() { git init -q "$1" && git -C "$1" fetch -q --depth=1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD; }; \
+    fetch poky https://git.yoctoproject.org/poky ${POKY_REV}; \
+    fetch meta-openembedded https://git.openembedded.org/meta-openembedded ${OE_REV}; \
+    fetch meta-raspberrypi https://git.yoctoproject.org/meta-raspberrypi ${RPI_REV}
+
+# Podman's overlay filesystem cannot do --preserve=xattr.
+RUN sed -i "s/cp -afl --preserve=xattr/cp -afl/" poky/meta/lib/oe/path.py
+
+COPY --chown=builduser:builduser --chmod=755 entrypoint.sh /home/builduser/yocto/
+ENTRYPOINT ["/home/builduser/yocto/entrypoint.sh"]
+CMD ["softphone-image"]

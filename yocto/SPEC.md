@@ -1,27 +1,35 @@
 # Production image with Yocto (Poky)
 
-Status: **design only. No layer or recipe exists yet and nothing has been
-built with Yocto.**
+Status: **a minimal image is being built; nothing has run on a Pi.** The layer
+has no softphone recipes yet.
 
 ## 1. Decision
 
-Production runs on a Linux image built with Yocto, using the Poky reference
-distribution. The containers (`Dockerfile`) remain for development and tests.
+Production runs on a Linux image built with Yocto, using our own distribution
+(`softphone-distro`) on top of Poky. The build setup is adapted from the `iot`
+repository's `yocto/` directory and shares its download and shared-state caches.
+There is no firmware update mechanism (no RAUC): a device is updated by
+reflashing the card or installing a package over SSH. The containers (`Dockerfile`) remain for development and tests.
 
-## 2. Proposed layout
+## 2. Layout and build
 
 ```text
 yocto/
-├── SPEC.md
-└── meta-softphone/            # our layer
-    ├── conf/layer.conf
-    ├── recipes-sip/           # sip-client from modules/sip
-    ├── recipes-softphone/     # C launcher, Java UI, systemd unit
-    └── recipes-core/images/   # the softphone image
+├── build.sh, Containerfile, entrypoint.sh   # container build
+├── flash-sd.sh                              # write the image to an SD card
+└── meta-softphone/
+    ├── conf/                  # layer and distribution
+    ├── recipes-core/          # fstab, the softphone image
+    ├── recipes-sip/           # to add: sip-client from modules/sip
+    └── recipes-softphone/     # to add: C launcher, Java UI, systemd unit
 ```
 
-Poky and third-party layers are fetched at pinned revisions, not copied into
-this repository. Downloads and build output stay out of Git.
+Run `yocto/build.sh`, then `yocto/flash-sd.sh`. Poky and the other layers are
+fetched at the revisions pinned in `Containerfile`. Output goes to
+`yocto/build/`, which stays out of Git.
+
+The minimal image has SSH, Ethernet (DHCP) and USB audio tools. It is a
+**development image: root has an empty password.**
 
 ## 3. What the image needs
 
@@ -67,13 +75,13 @@ Yocto release.
 ## 6. Open questions
 
 1. *Decided:* Raspberry Pi 3B (section 8).
-2. Yocto release to pin.
+2. *Decided:* Scarthgap (5.0 LTS).
 3. Sound hardware: on-board codec, USB headset, other.
 4. Display and the hardware for the wheel (section 7; not explored yet).
 5. Java 25 and JavaFX are decided (see [the softphone spec](../softphone/SPEC.md)).
    Which layer provides them, and whether they fit the board's memory and
    storage, is open.
-6. How devices are updated in the field.
+6. *Decided:* no update mechanism for now (section 1).
 
 ## 7. Wheel hardware
 

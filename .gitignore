@@ -19,3 +19,6 @@
 *.pcap
 *.pcapng
 *.env
+
+# Yocto build output
+/yocto/build/

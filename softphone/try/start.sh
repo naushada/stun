@@ -8,12 +8,19 @@ sleep 2
 x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw -quiet >/dev/null 2>&1 &
 websockify --web /usr/share/novnc 6080 localhost:5900 >/dev/null 2>&1 &
 
+# The SIP client is local, or (PI_RELAY set, see run-pi.sh) on a Pi, reached through a relay.
+if [ -n "$PI_RELAY" ]; then
+    set -- /bin/bash /pi-client.sh
+else
+    set -- /app/build/sip-client -c /app/config/sip-device.lua -a control
+fi
+
 umask 077
 /app/build/softphone-launcher \
     /opt/java/bin/java --module-path /opt/javafx --add-modules javafx.controls \
     --enable-native-access=javafx.graphics -Dprism.order=sw -cp /opt/softphone \
     softphone.SoftphoneApp \
-    -- /app/build/sip-client -c /app/config/sip-device.lua -a control &
+    -- "$@" &
 phone=$!
 
 # no window manager: put the window in the corner and give it the keyboard

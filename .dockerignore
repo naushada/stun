@@ -30,3 +30,6 @@ Containerfile
 # Local logs, captures and recordings (may hold credentials)
 run-log
 *.pcap
+
+# Yocto build output
+yocto/build

@@ -23,7 +23,7 @@ The first phase is **voice only**. Video is a later phase (section 8).
 
 A small C program, the launcher, spawns the Java UI and the C++ SIP client and
 sets up the pipes between them. It is built as
-[`softphone-launcher`](launcher/src/launcher.c):
+[`softphone-launcher`](launcher/src/launcher.c) (see its [README](launcher/README.md)):
 
 ```sh
 softphone-launcher [-g <grace-ms>] <ui command...> -- <client command...>
