@@ -186,6 +186,94 @@ Options (environment): `TRACE=1` prints the protocol lines with logins hidden;
 the relay's port (default 7777). The client's log appears in the terminal where
 `run-pi.sh` runs, because ssh passes the Pi's error output through.
 
+## Command reference
+
+Run from the repository root (`/Users/naushada/repo/stun`) unless noted. `PI` is
+the Pi's address (`192.168.1.10` on Ethernet in these notes). In the commands
+for the Pi, `ssh` uses the development image's empty root password, so add
+these options: `O="-o PreferredAuthentications=none,password,keyboard-interactive -o NumberOfPasswordPrompts=0"`.
+
+**Build and flash the image**
+
+```sh
+yocto/build.sh                                  # builds softphone-image (long; keep the Mac awake and plugged in)
+yocto/build.sh shell                            # a shell with bitbake ready
+yocto/flash-sd.sh --list                        # list removable disks
+yocto/flash-sd.sh                               # flash to the auto-detected SD card (asks first, verifies)
+yocto/flash-sd.sh --wifi-ssid NAME /dev/diskN   # also seed a Wi-Fi network (password asked, hidden)
+IMAGE=/path/to.wic.bz2 yocto/flash-sd.sh        # a specific image
+yocto/provision-wifi.sh --ssid NAME PI          # send Wi-Fi settings to a running Pi
+```
+
+The image lands in `yocto/build/raspberrypi3-64/images/raspberrypi3-64/`.
+
+**Add a device on the VPS (activation code)** — on the VPS, not here:
+
+```sh
+sudo ENROL_SIP_DOMAIN=in-media.duckdns.org /usr/local/lib/softphone-enrol/devices.py add SERIAL "Name"   # prints the code once
+sudo ENROL_SIP_DOMAIN=in-media.duckdns.org /usr/local/lib/softphone-enrol/devices.py list
+sudo ENROL_SIP_DOMAIN=in-media.duckdns.org /usr/local/lib/softphone-enrol/devices.py reopen SERIAL      # new code after a reset or re-flash
+sudo ENROL_SIP_DOMAIN=in-media.duckdns.org /usr/local/lib/softphone-enrol/devices.py revoke SERIAL
+kamctl rm USER@in-media.duckdns.org                                                                       # remove a SIP user
+```
+
+**Run the screen on this Mac, client on the Pi**
+
+```sh
+# in a browser (container, virtual screen), http://localhost:6080/vnc.html?autoconnect=true
+softphone/try/run-pi.sh PI in-media.duckdns.org:5080
+softphone/try/run-pi.sh PI in-media.duckdns.org:5080 https://in-media.duckdns.org   # with enrolment: asks for the code
+TRACE=1 softphone/try/run-pi.sh PI in-media.duckdns.org:5080                        # show protocol lines (logins hidden)
+caffeinate -i softphone/try/run-pi.sh PI in-media.duckdns.org:5080                  # keep the Mac awake meanwhile
+
+# as a native Mac window (nothing installed on the Mac)
+softphone/ui/mac/build.sh
+softphone/ui/mac/out/softphone-ui/softphone-mac PI in-media.duckdns.org:5080 [https://in-media.duckdns.org]
+sh softphone/ui/mac/check-host-clean.sh                                              # the guard rail by hand
+```
+
+Do not edit `run-pi.sh` while it runs (the shell reads it as it goes).
+
+**The other side of a call (`alice`, a container on this Mac)**
+
+```sh
+./scripts/launch.sh alice          # registers as alice; records what she hears to run-log/alice.wav
+podman logs sip-alice              # her log
+podman stop sip-alice
+afplay run-log/alice.wav           # listen to the last recording (the next call overwrites it)
+```
+
+**Look at the Pi** (`ssh $O root@PI '...'`)
+
+```sh
+uptime; dmesg | grep -ci undervoltage            # reboots and undervoltage count (power supply!)
+tr -d '\0' < /proc/device-tree/serial-number     # the serial number
+ls -l /var/lib/softphone/                         # account.lua (login), wifi.lua (Wi-Fi), root only
+journalctl -u softphone -n 50 --no-pager         # the service log (after the new image)
+systemctl status softphone wpa_supplicant@wlan0
+wpa_cli -i wlan0 status                          # Wi-Fi state
+ip addr show wlan0; ip addr show eth0
+aplay -l                                         # sound cards (headset is card 1)
+amixer -c 1 sget Headset                         # volume and microphone gain
+amixer -c 1 sset Headset capture 5               # microphone gain 0-8; use "playback N" for volume
+amixer -c 1 sset Headset playback 21             # note: plain "cap 5" also changes playback
+alsactl store 1                                  # keep the mixer settings
+```
+
+**Peer list** (from this Mac, uses `~/.sip/peers.env`)
+
+```sh
+set -a; . ~/.sip/peers.env; set +a
+curl -s -u "$SOFTPHONE_PEERS_USER:$SOFTPHONE_PEERS_PASSWORD" "$SOFTPHONE_PEERS_URL"
+```
+
+**Git and tests**
+
+```sh
+podman build -t sofia:latest . && podman run --rm sofia:latest sh -c 'cd /app && ctest --test-dir build'   # C++ tests, in a container
+git push origin main
+```
+
 ## Limits and security
 
 - **Development only.** The development image lets `root` log in over SSH with
