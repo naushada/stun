@@ -98,10 +98,12 @@ the relay's port (default 7777). The client's log appears in the terminal where
   other users of this machine could see it with `ps`.
 - Logins typed on the screen pass through the relay (hidden in `TRACE` output)
   and are saved on the Pi in `/var/lib/softphone/account.lua`, readable only by root.
-- Other settings of the UI that depend on the device (`SOFTPHONE_WIFI`, the
-  helper that joins a Wi-Fi network) are **not** forwarded: the Wi-Fi screen would
-  act on the container, not the Pi. Use the Pi's own seed
-  (`yocto/provision-wifi.sh`) for now.
+- **Wi-Fi:** the screen's Wi-Fi helper also runs on the Pi, over the same relay
+  (`pi-client.sh wifi`; the relay starts `wifi-helper` over ssh, one at a time).
+  The password typed on the screen passes through the relay (hidden in `TRACE`
+  output) and `wifi-helper` keeps it in `/var/lib/softphone/wifi.lua`, root only
+  but **in plain text**. A saved network is re-applied by the UI at its start
+  (`USE_SAVED`); a device that boots with no UI does not reconnect by itself yet.
 - The screen is a software-drawn window in a virtual display, not the Pi's
   screen: it says nothing about how the UI performs on the Pi's hardware.
 
@@ -125,5 +127,6 @@ password or `.env` file belongs in the repository or in an image.
 | Call from the screen | 2026-12-06 | Yes: `CALL`, `CONNECTED`, `HANGUP`, "Call ended: hung up"; 15.6 s, 785 packets sent and 778 received on the Pi |
 | Audio both ways, heard by a person | | Not done: nobody was at the headset |
 | Hang up from the screen | 2026-12-06 | Yes |
+| Wi-Fi screen on the Pi: scan, choose a network, type the password | 2026-12-06 | Yes: 2.4 GHz network, WPA2-PSK, `wpa_state=COMPLETED`, wlan0 address from the router next to Ethernet; saved in `wifi.lua`. Reboot and headless reconnect not tested |
 | Activation of a fresh Pi (serial 00000000cbc8edf5, saved login removed) | 2026-12-06 | Yes: `NEED_ACCOUNT`, `ENROL`, registered under the serial, `CONFIRMED`; login saved root-only with `confirmed = "yes"`; the peer list shows the device name. A call from the new account was not repeated |
 | Microphone capture on the Pi | 2026-12-06 | **Open:** `capture_dry=237` (about 4.7 s of 15.6 s without microphone data), where the earlier command-line call had no such gaps. Repeat before trusting; the Pi had just booted and had reported undervoltage |

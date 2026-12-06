@@ -1,7 +1,6 @@
 [Unit]
-Description=Apply the Wi-Fi settings left on the boot partition
+Description=Prepare the Wi-Fi settings (apply the seed on the boot partition, or a bare file)
 RequiresMountsFor=/boot
-ConditionPathExists=/boot/wifi-seed.conf
 Before=wpa_supplicant@wlan0.service
 
 [Service]

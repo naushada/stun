@@ -56,5 +56,5 @@ enrol_opts=""
 echo "open  http://localhost:6080/vnc.html?autoconnect=true"
 # shellcheck disable=SC2086
 $engine run --rm --init -p 127.0.0.1:6080:6080 $opts $enrol_opts \
-    -e SOFTPHONE_SERIAL="$serial" -e SOFTPHONE_SELF="$self" -e PI_RELAY="host.containers.internal:$port" -e PI_TOKEN="$token" \
+    -e SOFTPHONE_SERIAL="$serial" -e SOFTPHONE_SELF="$self" -e SOFTPHONE_WIFI="/bin/bash /pi-client.sh wifi" -e PI_RELAY="host.containers.internal:$port" -e PI_TOKEN="$token" \
     softphone-try

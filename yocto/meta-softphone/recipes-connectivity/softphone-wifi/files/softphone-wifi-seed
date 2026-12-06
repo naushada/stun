@@ -1,19 +1,35 @@
 #!/bin/sh
-# Apply the Wi-Fi settings that flash-sd.sh left on the boot partition, once.
-# The file holds a ready-made wpa_supplicant network block (the password as a
-# derived key, not the password itself). It is moved to a file only root can
-# read, and the copy on the boot partition is overwritten and removed.
+# Prepare wpa_supplicant's settings for wlan0 at boot.
+#
+# Always: if there is no settings file yet, write a bare one (control socket
+# only, no network), so wifi-helper can scan and connect and the Wi-Fi screen
+# works on a device that was flashed without a network.
+#
+# Once, if flash-sd.sh left a seed on the boot partition: it holds a ready-made
+# network block (the password as a derived key, not the password itself). It is
+# moved to a file only root can read, and the copy on the boot partition is
+# overwritten and removed.
+#
+# The control socket is for root only: no "GROUP=": the image has no netdev
+# group, and wpa_supplicant refuses to start with a group that does not exist.
 seed=/boot/wifi-seed.conf
 dst=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
 
-[ -f "$seed" ] || exit 0
 umask 077
 mkdir -p /etc/wpa_supplicant
-{
-    echo "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev"
-    echo "update_config=1"
-    cat "$seed"
-} > "$dst.new" && mv "$dst.new" "$dst" || exit 1
-: > "$seed"
-rm -f "$seed"
-sync
+
+if [ -f "$seed" ]; then
+    {
+        echo "ctrl_interface=DIR=/run/wpa_supplicant"
+        echo "update_config=1"
+        cat "$seed"
+    } > "$dst.new" && mv "$dst.new" "$dst" || exit 1
+    : > "$seed"
+    rm -f "$seed"
+    sync
+elif [ ! -f "$dst" ]; then
+    {
+        echo "ctrl_interface=DIR=/run/wpa_supplicant"
+        echo "update_config=1"
+    } > "$dst.new" && mv "$dst.new" "$dst" || exit 1
+fi
