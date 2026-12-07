@@ -23,6 +23,7 @@ a day.
 | File | What it is |
 |---|---|
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
+| `DIRECTORY.md` | Task: a directory of registered users on the phone (not started). |
 | `install-config.sh` | Puts the config on the TFTP server with the real account filled in (asks for the password). |
 | `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
@@ -300,6 +301,7 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
+- A list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (tasks, not started).
 - Calling **from** the phone needs a numeric account to dial; DTMF is untested.
 - **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
