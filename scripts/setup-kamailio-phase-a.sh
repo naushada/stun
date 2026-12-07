@@ -177,6 +177,11 @@ request_route {
         exit;
     }
 
+    # Send replies to the port the request came from. A client whose Via has
+    # no rport (the Cisco 7941G) otherwise gets its replies sent to the port in
+    # its Via, which a NAT has not mapped, so it never sees a 401.
+    force_rport();
+
     # 1. Detect NAT FIRST (flag 19 = private IPv4 in Contact/Via + rport mismatch)
     if (nat_uac_test("19")) {
         if (is_method("REGISTER")) {
