@@ -23,6 +23,7 @@ a day.
 | File | What it is |
 |---|---|
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
+| `install-config.sh` | Puts the config on the TFTP server with the real account filled in (asks for the password). |
 | `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
 | `BRINGUP.md` | This page. |
@@ -126,13 +127,13 @@ does not touch the Mac's normal network.
 TFTP on the Mac uses the built-in `tftpd`:
 
 ```bash
-sudo cp docs/cisco-7941/SEP002155D6AB60.cnf.xml /private/tftpboot/
-# Fill in the account in the copy served, not in the repository:
-sudo sed -i '' -e 's/SIP_USER/<user>/g' -e 's/SIP_PASSWORD/<password>/g' \
-    /private/tftpboot/SEP002155D6AB60.cnf.xml
-sudo chmod 644 /private/tftpboot/SEP002155D6AB60.cnf.xml
+docs/cisco-7941/install-config.sh <SIP user>      # asks for the password; needs sudo
 sudo launchctl load -w /System/Library/LaunchDaemons/tftp.plist
 ```
+
+The script fills only the element contents, so the real account never goes back
+into the repository copy. Do not copy the repository file by hand and edit it in
+place under `/private/tftpboot` with `sed`: a password with `&` or `/` breaks it.
 
 On the phone: **Settings**, then `**#` to unlock (the padlock opens). **Network
 Configuration**, **IPv4 Configuration**: **Alternate TFTP** = Yes,
@@ -142,6 +143,23 @@ with Settings, `**#**`. `**#` again locks it. The menu locks again on restart.
 The Mac's address must not change: give its adapter a fixed lease in the router
 (LAN, DHCP, MAC-Based Assignment), or the phone asks a machine that is gone.
 A longer-term home for the files is a machine that is always on (the Pi).
+
+### Phone key sequences (quick reference)
+
+Keys: **Settings** is the button with a page and a tick box (bottom right of the
+button cluster). The four buttons under the screen are softkeys; their labels are
+on the bottom line of the screen.
+
+| To | Press |
+|---|---|
+| Unlock the settings (padlock opens) | **Settings**, then `**#` |
+| Lock them again | **Settings**, then `**#` again (it toggles; a restart also locks) |
+| Restart the phone (keeps all settings) | **Settings**, then `**#**` (two stars, hash, two stars) |
+| Restart by power | Unplug the PoE cable for 10 s, plug it back in, press nothing |
+| Reach the TFTP address | unlock, **Network Configuration**, **IPv4 Configuration**: **Alternate TFTP** = Yes, **TFTP Server 1**, then Validate, Save |
+| Type a dot in an address | `*` |
+| Factory reset (erases all settings, incl. the TFTP address) | Unplug, hold `#` while plugging in, release when the headset and speaker lights flash, then type `123456789*0#` |
+| Read the MAC, load IDs | **Settings**, Model Information (scroll down) |
 
 ### Config choices (`SEP002155D6AB60.cnf.xml`)
 
