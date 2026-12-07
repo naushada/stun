@@ -67,7 +67,7 @@ The phone needs its TFTP server on every start. The router cannot give it one
 | After the reset, stuck on "Upgrading", restart loop, no menus, no ports open | Reset left only the boot image: the LLDP frame showed an **empty** software revision. Router said TFTP = `0.0.0.0`, so nothing could be downloaded. | Isolated network with the Mac as DHCP and TFTP server, and the firmware files (§5) |
 | Phone asked for `term41.default.loads` | It needs a full firmware load | Served the Cisco 9.2(1) SIP files |
 | REGISTER to `217.217.253.235:5060`, no answer | Kamailio listens on **5080**, not 5060 | `sipPort` and the line `port` set to 5080 |
-| `401` sent, phone never answered it | The phone's `Via` has no `rport`, so Kamailio replied to port 5080 at the NAT's address, where nothing is mapped | `force_rport();` in `request_route` on the VPS (not yet in `scripts/setup-kamailio-phase-a.sh`) |
+| `401` sent, phone never answered it | The phone's `Via` has no `rport`, so Kamailio replied to port 5080 at the NAT's address, where nothing is mapped | `force_rport();` in `request_route` (on the VPS by hand, and now in `scripts/setup-kamailio-phase-a.sh`) |
 | Still no answer to the `401` over UDP | The reply did not reach the phone through the home router's NAT | TCP: `transportLayerProtocol` **4** |
 | Account not found for the realm | The phone puts the server's **IP** in its URIs (`<user>@217.217.253.235`), so the realm is the IP, not the name | An account for the IP domain, or move the phone to the name (open item) |
 
@@ -158,8 +158,9 @@ application load; if that happens, §5.
   IP. Login needs an account for that domain too:
   `sudo kamctl add <user>@217.217.253.235 '<password>'`.
 - **`force_rport();`** must be in `request_route` before the NAT test. Without
-  it, clients that do not send `rport` (this phone) never get replies. Add it to
-  `scripts/setup-kamailio-phase-a.sh` too (open item).
+  it, clients that do not send `rport` (this phone) never get replies. It is in
+  `scripts/setup-kamailio-phase-a.sh`; a server built before that change needs it
+  added by hand to `/etc/kamailio/kamailio.cfg`.
 - Registered users: `sudo kamctl ul show`.
 
 ## 9. Diagnosing
@@ -192,7 +193,6 @@ whether the phone fetched it.
 - Place a call between the Cisco phone and another client; check audio and DTMF.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
   account if it was added only to get started.
-- Put `force_rport();` into `scripts/setup-kamailio-phase-a.sh` and the deploy script.
 - A fixed address (or a better home) for the TFTP files.
 - Fix the phone's clock (NTP).
 - Optional: uninstall `dnsmasq` from the Mac (`brew uninstall dnsmasq`).
