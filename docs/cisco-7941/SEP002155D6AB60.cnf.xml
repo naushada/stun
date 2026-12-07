@@ -12,7 +12,7 @@
       <timeZone>India Standard Time</timeZone>
       <ntps>
         <ntp>
-          <name>pool.ntp.org</name>
+          <name>162.159.200.1</name>
           <ntpMode>Unicast</ntpMode>
         </ntp>
       </ntps>

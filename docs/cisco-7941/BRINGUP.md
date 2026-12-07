@@ -1,7 +1,9 @@
 # Cisco CP-7941G bring-up
 
-Status: **done 2026-12-07. The phone runs Cisco 9.2(1) SIP firmware and is
-registered with Kamailio over TCP.** A call has not been tried yet.
+Status: **done 2026-12-07. The phone runs Cisco 9.2(1) SIP firmware, is
+registered with Kamailio over TCP, and a test call from a Mac client reached it
+and carried audio both ways.** Open: the handset earpiece is silent (the speaker
+works), and the clock needed an NTP address (see §6, §10).
 
 A refurbished CP-7941G (V2) was made to register with the Kamailio server on
 `in-media.duckdns.org:5080`, from a Mac on the same LAN. This page records what
@@ -150,7 +152,7 @@ A longer-term home for the files is a machine that is always on (the Pi).
 | `transportLayerProtocol` | `4` = TCP (`2` = UDP) | UDP replies did not get back through the router's NAT. Confirmed by `Contact: …;transport=tcp`. Cisco does not document the values; this is from a capture. |
 | line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
 | codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
-| time zone, NTP | India Standard Time, `pool.ntp.org` | The phone clock still read January 2017; check NTP reaches it |
+| time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. `sntp 162.159.200.1` from the LAN answers. To be confirmed on the phone. |
 
 ## 7. Factory reset (when the phone holds someone else's config)
 
@@ -196,6 +198,30 @@ sudo tcpdump -ni <interface> 'udp port 69 and host <phone>'
 
 macOS's `tftpd` writes no log. The file's last-read time (`ls -lu`) shows
 whether the phone fetched it.
+
+### Test call from a Mac
+
+With the repository's SIP client in the `sofia` image (it asks for the account's
+password without echoing it):
+
+```bash
+cd /Users/naushada/repo/stun
+read -rs "SIP_PASSWORD?password: " && echo && export SIP_PASSWORD
+export SIP_SERVER=in-media.duckdns.org:5080 SIP_USER=alice
+./scripts/run.sh sip -c sip.lua -a call -t sip:yahaya@217.217.253.235:5080
+```
+
+Call the phone at the **IP** domain (the one it registered under), or the lookup
+finds no registration. Answer on the phone with the speaker button.
+
+Result on 2026-12-07: `407` (credentials sent), `180 Ringing`, answered about
+10 s later with `200 OK` (`PCMU`, relayed by rtpengine on the VPS), 259 packets
+sent and 216 received in 5.2 s with none lost, then the phone sent `BYE`. The
+recording from the phone (`run-log/sip.wav`) was not silent, so its microphone
+path works.
+
+Calling `8`, `1` or `2` from the phone gets `403` (no such account). A call from
+the phone needs a numeric account on the server (e.g. `kamctl add 1001@<domain>`).
 
 ### The phone's own web pages and logs
 
@@ -256,9 +282,10 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
-- Place a call between the Cisco phone and another client; check audio and DTMF.
+- Calling **from** the phone needs a numeric account to dial; DTMF is untested.
+- **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
   account if it was added only to get started.
 - A fixed address (or a better home) for the TFTP files.
-- Fix the phone's clock (NTP).
+- Phone clock: the config now names an NTP **IP**; copy it to `/private/tftpboot`, restart, and check the time on the phone.
 - Optional: uninstall `dnsmasq` from the Mac (`brew uninstall dnsmasq`).
