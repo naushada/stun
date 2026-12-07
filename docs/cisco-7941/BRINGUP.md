@@ -1,0 +1,198 @@
+# Cisco CP-7941G bring-up
+
+Status: **done 2026-12-07. The phone runs Cisco 9.2(1) SIP firmware and is
+registered with Kamailio over TCP.** A call has not been tried yet.
+
+A refurbished CP-7941G (V2) was made to register with the Kamailio server on
+`in-media.duckdns.org:5080`, from a Mac on the same LAN. This page records what
+was set up, what went wrong and why, so that the next phone takes an hour, not
+a day.
+
+| Item | Value |
+|---|---|
+| Model | CP-7941G, hardware revision 2, bought refurbished |
+| MAC / name | `00:21:55:D6:AB:60` / `SEP002155D6AB60` |
+| Firmware before | Boot image only after a factory reset (see §4) |
+| Firmware after | Cisco 9.2(1) SIP, load `9-2-1TH1-13` |
+| SIP server | `in-media.duckdns.org:5080` (Kamailio), TCP |
+
+## 1. Files in this folder
+
+| File | What it is |
+|---|---|
+| `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
+| `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
+| `BRINGUP.md` | This page. |
+
+The firmware is Cisco's and is **not** in the repository. It came from the
+Cisco download pages (an account may be needed). Package used:
+`cmterm-7941_7961-sip.9-2-1.tar`. A plain `.tar` of eight files:
+
+```text
+term41.default.loads  term61.default.loads  SIP41.9-2-1S.loads
+jar41sip.9-2-1TH1-13.sbn  cnu41.9-2-1TH1-13.sbn  apps41.9-2-1TH1-13.sbn
+dsp41.9-2-1TH1-13.sbn  cvm41sip.9-2-1TH1-13.sbn
+```
+
+## 2. How the phone starts (what to expect)
+
+On every start the phone gets an address by DHCP, then fetches by **TFTP**:
+
+1. `CTLSEP<MAC>.tlv`, `ITLSEP<MAC>.tlv`, `ITLFile.tlv`: trust lists.
+2. `SEP<MAC>.cnf.xml.sgn`, `XMLDefault.cnf.xml.sgn`: signed config files.
+3. `SEP<MAC>.cnf.xml`: the plain config. This is the one we serve.
+4. `term41.default.loads`: the firmware index; it installs a new load if the
+   version differs.
+
+"File not found" for the first two groups is **normal**: the server has none of
+them. The phone then falls back to the plain config.
+
+The phone needs its TFTP server on every start. The router cannot give it one
+(§3), so the address is saved on the phone (§6).
+
+## 3. Network facts
+
+| Fact | Detail |
+|---|---|
+| LAN | `192.168.1.0/24`, router `192.168.1.1` (Microscan EPON, firmware V4.0.1-250923) |
+| Router DHCP | Sends option 66 `tftp://0.0.0.0`. Its admin page has **no** field to change it. |
+| Phone power | A **PoE switch** powers it. A passive "48 V" gigabit injector did not (the phone expects 802.3af or Cisco inline power). |
+| Seeing the phone's packets | The phone is on a switch, so the Mac sees only broadcasts and traffic sent to the Mac. SIP packets must be captured **on the VPS**. |
+
+## 4. What went wrong, in order
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Registering" forever, requests for `*.sgn` files | Old CallManager config cached in the phone (the refurbisher's) | Factory reset (§7) |
+| After the reset, stuck on "Upgrading", restart loop, no menus, no ports open | Reset left only the boot image: the LLDP frame showed an **empty** software revision. Router said TFTP = `0.0.0.0`, so nothing could be downloaded. | Isolated network with the Mac as DHCP and TFTP server, and the firmware files (§5) |
+| Phone asked for `term41.default.loads` | It needs a full firmware load | Served the Cisco 9.2(1) SIP files |
+| REGISTER to `217.217.253.235:5060`, no answer | Kamailio listens on **5080**, not 5060 | `sipPort` and the line `port` set to 5080 |
+| `401` sent, phone never answered it | The phone's `Via` has no `rport`, so Kamailio replied to port 5080 at the NAT's address, where nothing is mapped | `force_rport();` in `request_route` on the VPS (not yet in `scripts/setup-kamailio-phase-a.sh`) |
+| Still no answer to the `401` over UDP | The reply did not reach the phone through the home router's NAT | TCP: `transportLayerProtocol` **4** |
+| Account not found for the realm | The phone puts the server's **IP** in its URIs (`<user>@217.217.253.235`), so the realm is the IP, not the name | An account for the IP domain, or move the phone to the name (open item) |
+
+Dead ends, so nobody tries them again:
+- A TFTP server in **Podman** on macOS: UDP replies from the data port do not
+  pass the VM's port forwarding. Run TFTP on the host.
+- Changing DHCP option 66 on the router: no such setting.
+- The injector: no power.
+
+## 5. Recovering a phone that has no firmware (isolated network)
+
+Needs the Mac's USB Ethernet port, a switch that powers the phone, `dnsmasq`
+(`brew install dnsmasq`), and the firmware files in `/private/tftpboot`.
+The Mac has **no internet** while this runs.
+
+```bash
+# While still online
+brew install dnsmasq
+sudo cp <firmware files> /private/tftpboot/ && sudo chmod 644 /private/tftpboot/*
+
+# Free UDP 69 for dnsmasq
+sudo launchctl unload -w /System/Library/LaunchDaemons/tftp.plist
+
+# Unplug the switch from the router; Mac's USB LAN to the switch. Then:
+sudo networksetup -setmanual "USB 10/100/1000 LAN" 192.168.1.1 255.255.255.0
+cd /Users/naushada/repo/stun
+sudo $(brew --prefix)/sbin/dnsmasq -k -C docs/cisco-7941/dnsmasq-phone.conf
+# Power-cycle the phone. The log shows DHCPACK, then the .loads and .sbn files.
+# Stop with Ctrl-C (not Ctrl-Z: that only pauses it and keeps the ports).
+
+# Put everything back
+sudo networksetup -setdhcp "USB 10/100/1000 LAN"
+sudo launchctl load -w /System/Library/LaunchDaemons/tftp.plist
+# Plug the switch back into the router.
+```
+
+The upgrade takes 5 to 20 minutes and restarts the phone several times. The
+screen goes blank between stages. Do not unplug it.
+
+`dnsmasq` only runs while started by hand and has `port=0` (no DNS), so it
+does not touch the Mac's normal network.
+
+## 6. Normal setup
+
+TFTP on the Mac uses the built-in `tftpd`:
+
+```bash
+sudo cp docs/cisco-7941/SEP002155D6AB60.cnf.xml /private/tftpboot/
+# Fill in the account in the copy served, not in the repository:
+sudo sed -i '' -e 's/SIP_USER/<user>/g' -e 's/SIP_PASSWORD/<password>/g' \
+    /private/tftpboot/SEP002155D6AB60.cnf.xml
+sudo chmod 644 /private/tftpboot/SEP002155D6AB60.cnf.xml
+sudo launchctl load -w /System/Library/LaunchDaemons/tftp.plist
+```
+
+On the phone: **Settings**, then `**#` to unlock (the padlock opens). **Network
+Configuration**, **IPv4 Configuration**: **Alternate TFTP** = Yes,
+**TFTP Server 1** = the Mac's address. `*` types a dot. Validate, Save. Restart
+with Settings, `**#**`. `**#` again locks it. The menu locks again on restart.
+
+The Mac's address must not change: give its adapter a fixed lease in the router
+(LAN, DHCP, MAC-Based Assignment), or the phone asks a machine that is gone.
+A longer-term home for the files is a machine that is always on (the Pi).
+
+### Config choices (`SEP002155D6AB60.cnf.xml`)
+
+| Setting | Value | Why |
+|---|---|---|
+| `callManager` `sipPort`, line `port` | `5080` | Kamailio's port |
+| `voipControlPort` | `5060` | The phone's **own** listening port, not the server's |
+| `transportLayerProtocol` | `4` = TCP (`2` = UDP) | UDP replies did not get back through the router's NAT. Confirmed by `Contact: …;transport=tcp`. Cisco does not document the values; this is from a capture. |
+| line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
+| codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
+| time zone, NTP | India Standard Time, `pool.ntp.org` | The phone clock still read January 2017; check NTP reaches it |
+
+## 7. Factory reset (when the phone holds someone else's config)
+
+Unplug, then hold `#` while plugging in. Release when the headset and speaker
+lights flash. Type `123456789*0#` promptly. It erases all saved settings,
+**including the saved TFTP address**. Here it also left the phone without an
+application load; if that happens, §5.
+
+## 8. Server side (Kamailio)
+
+- The account lives in the `subscriber` table: `sudo kamctl add <user> '<password>'`
+  (domain `in-media.duckdns.org`).
+- The phone uses `217.217.253.235` as the domain, so the realm in the `401` is the
+  IP. Login needs an account for that domain too:
+  `sudo kamctl add <user>@217.217.253.235 '<password>'`.
+- **`force_rport();`** must be in `request_route` before the NAT test. Without
+  it, clients that do not send `rport` (this phone) never get replies. Add it to
+  `scripts/setup-kamailio-phase-a.sh` too (open item).
+- Registered users: `sudo kamctl ul show`.
+
+## 9. Diagnosing
+
+Capture on the **VPS**, never on the Mac (the phone is behind a switch):
+
+```bash
+sudo tcpdump -ni any -A -s0 'tcp port 5080 and host <your public address>' -c 30
+```
+
+| You see | Meaning |
+|---|---|
+| No packets | Phone is not sending SIP: wrong server, line off, or still booting |
+| REGISTER repeated with the same branch and CSeq, `401` sent | The phone is not getting the reply: NAT or `rport` |
+| REGISTER, `401`, REGISTER with `Authorization:`, `200 OK` | Registered |
+| second REGISTER then `401` or `403` | Wrong password, or no account for the realm in the `401` |
+| `bad message (offset: 33)` in the Kamailio log | A message with something odd after the host; capture it |
+
+On the Mac, `tcpdump` sees only TFTP and DHCP (they are sent to or from the Mac):
+
+```bash
+sudo tcpdump -ni <interface> 'udp port 69 and host <phone>'
+```
+
+macOS's `tftpd` writes no log. The file's last-read time (`ls -lu`) shows
+whether the phone fetched it.
+
+## 10. Open items
+
+- Place a call between the Cisco phone and another client; check audio and DTMF.
+- Move the phone to the domain name instead of the IP, or remove the IP-domain
+  account if it was added only to get started.
+- Put `force_rport();` into `scripts/setup-kamailio-phase-a.sh` and the deploy script.
+- A fixed address (or a better home) for the TFTP files.
+- Fix the phone's clock (NTP).
+- Optional: uninstall `dnsmasq` from the Mac (`brew uninstall dnsmasq`).
