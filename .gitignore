@@ -25,3 +25,6 @@
 
 # macOS bundle of the softphone screen (softphone/ui/mac/build.sh)
 /softphone/ui/mac/out/
+
+# ctags index at the repository root
+/tags
