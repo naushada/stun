@@ -3,7 +3,7 @@
 Status: **done 2026-12-07. The phone runs Cisco 9.2(1) SIP firmware, is
 registered with Kamailio over TCP, and a test call from a Mac client reached it
 and carried audio both ways.** Open: the handset earpiece is silent (the speaker
-works), and the clock needed an NTP address (see §6, §10).
+works). The clock needed an NTP address, not a host name (§6).
 
 A refurbished CP-7941G (V2) was made to register with the Kamailio server on
 `in-media.duckdns.org:5080`, from a Mac on the same LAN. This page records what
@@ -170,7 +170,7 @@ on the bottom line of the screen.
 | `transportLayerProtocol` | `4` = TCP (`2` = UDP) | UDP replies did not get back through the router's NAT. Confirmed by `Contact: …;transport=tcp`. Cisco does not document the values; this is from a capture. |
 | line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
 | codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
-| time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. `sntp 162.159.200.1` from the LAN answers. To be confirmed on the phone. |
+| time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. With the IP it showed the right date and time (checked 2026-12-07). `sntp 162.159.200.1` from the LAN answers. |
 
 ## 7. Factory reset (when the phone holds someone else's config)
 
@@ -305,5 +305,4 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
   account if it was added only to get started.
 - A fixed address (or a better home) for the TFTP files.
-- Phone clock: the config now names an NTP **IP**; copy it to `/private/tftpboot`, restart, and check the time on the phone.
 - Optional: uninstall `dnsmasq` from the Mac (`brew uninstall dnsmasq`).
