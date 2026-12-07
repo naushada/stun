@@ -21,18 +21,26 @@ a day.
 | File | What it is |
 |---|---|
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
+| `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
 | `BRINGUP.md` | This page. |
 
-The firmware is Cisco's and is **not** in the repository. It came from the
-Cisco download pages (an account may be needed). Package used:
-`cmterm-7941_7961-sip.9-2-1.tar`. A plain `.tar` of eight files:
+The firmware is in `firmware/`: the eight files of Cisco's package
+`cmterm-7941_7961-sip.9-2-1.tar` (SIP, release 9.2(1), load `9-2-1TH1-13`),
+unpacked, with `SHA256SUMS` (check with `cd firmware && shasum -a 256 -c SHA256SUMS`).
+The original `.tar` has SHA-256
+`aeeea7eaec789ec9c8b0fe2e79a5bc0f8737d7b77e401189f2d072bc8c0a4d6b`.
 
 ```text
 term41.default.loads  term61.default.loads  SIP41.9-2-1S.loads
 jar41sip.9-2-1TH1-13.sbn  cnu41.9-2-1TH1-13.sbn  apps41.9-2-1TH1-13.sbn
 dsp41.9-2-1TH1-13.sbn  cvm41sip.9-2-1TH1-13.sbn
 ```
+
+These are Cisco's files, from the Cisco download pages. The CP-7941G is
+end-of-life and no longer supported, and they are kept here so that another
+phone can be recovered without a Cisco account. They are Cisco's property: this
+repository does not grant any right to them.
 
 ## 2. How the phone starts (what to expect)
 
@@ -86,7 +94,8 @@ The Mac has **no internet** while this runs.
 ```bash
 # While still online
 brew install dnsmasq
-sudo cp <firmware files> /private/tftpboot/ && sudo chmod 644 /private/tftpboot/*
+sudo cp docs/cisco-7941/firmware/*.sbn docs/cisco-7941/firmware/*.loads /private/tftpboot/
+sudo chmod 644 /private/tftpboot/*
 
 # Free UDP 69 for dnsmasq
 sudo launchctl unload -w /System/Library/LaunchDaemons/tftp.plist
