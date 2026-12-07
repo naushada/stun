@@ -188,7 +188,64 @@ sudo tcpdump -ni <interface> 'udp port 69 and host <phone>'
 macOS's `tftpd` writes no log. The file's last-read time (`ls -lu`) shows
 whether the phone fetched it.
 
+### The phone's own web pages and logs
+
+The most useful source: the phone keeps its own console logs and shows them on
+a small web server. No capture and no login needed, and it works from any
+machine on the LAN, because the phone is the one talking.
+
+It is on when the config has `<webAccess>0</webAccess>` (in `vendorConfig`;
+`0` means enabled, `1` disabled; the repository copy has it on). It answers on
+port 80 only **once the phone's application is running**: while it is booting or
+upgrading, nothing listens.
+
+| Page | What it shows |
+|---|---|
+| `http://<phone>/DeviceInformationX` | One XML line: MAC, name, line number, **App Load ID**, boot load, serial, time |
+| `http://<phone>/CGI/Java/Serviceability?adapter=device.statistics.device` | The same as a page, with a menu on the left for Network Configuration, Network Statistics, Ethernet Information, Access, Network, Device Logs, Console Logs, Core Dumps, Status Messages, Debug Display and Streaming Statistics |
+| `http://<phone>/CGI/Java/Serviceability?adapter=device.statistics.consolelog` | The list of log files (`/FS/cache/logNN`) |
+| `http://<phone>/FS/cache/logNN` | One log file, as text. A **higher number is newer**. A file runs for tens of seconds to a few minutes; the first line gives its start time. |
+
+Only the first three were opened for this bring-up; follow the menu for the
+others (the adapter names for status messages and core dumps were not checked).
+
+The clock in the logs is **the phone's own** (here January 2017), not the
+real time. Compare times inside the logs, not with a wall clock.
+
+Read them from a terminal and filter:
+
+```bash
+curl -s http://<phone>/CGI/Java/Serviceability?adapter=device.statistics.consolelog \
+    | grep -oE '/FS/cache/log[0-9]+' | sort -u
+curl -s http://<phone>/FS/cache/log88 | grep -E "SIP_MSG|fullyregistered|TCPclosed|regAllFailed"
+```
+
+| Line contains | Meaning |
+|---|---|
+| `SIPCC-SIP_MSG_SEND` / `SIP_MSG_RECV` | A SIP message sent or received, with its method or reply code (`401`, `200 OK`, `403`) |
+| `fullyregistered value=true` | The line registered |
+| `setLastDeregistrationReason … LastTimeTCPclosed` | The connection to the server was closed under it |
+| `regAllFailed()`, `platformResetReq`, `shutdownAck` | The phone gave up on registration and reloaded its SIP stack: a restart you see on the screen |
+| `sip_restart`, `lastresetcause2` | A new start of the SIP stack, and the reason code |
+| `TFTP: [10]:Error --> File not found` | A file asked for is not on the TFTP server; normal for the `.sgn`, trust-list and `dialplan` files |
+| `Config … result code=CONFIG_FILE_NO_CHANGE` | It re-read the config and nothing differed |
+| `CUCM in config file: … port=5080` | Which server and port it took from the config |
+
+Example from this bring-up: a restart every few minutes. The logs showed
+register, `fullyregistered=true`, then `LastTimeTCPclosed`, `regAllFailed`,
+`shutdownAck`, and `sip_restart` again. The hardware was fine (a ping never
+failed). It was the connection to Kamailio being closed (see §10).
+
 ## 10. Open items
+
+- **The phone restarts its SIP stack every few minutes** (the logs above). Kamailio
+  closes idle TCP connections after 120 s by default. Setting
+  `tcp_connection_lifetime=3605` in `kamailio.cfg` is the fix being tried. There
+  is no `tcp_persistent_flag` parameter in the 6.1 `registrar` module; do not
+  use it. A 21 s gap seen once suggests something else may close it too. Status:
+  to be confirmed.
+- Kamailio answers the phone's `REFER` at registration with `403`; harmless so
+  far.
 
 - Place a call between the Cisco phone and another client; check audio and DTMF.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
