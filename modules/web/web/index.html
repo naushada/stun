@@ -12,6 +12,7 @@
   #status { text-align: center; margin: 4px 0 10px; min-height: 1.4em; }
   #peers { list-style: none; margin: 0; padding: 0; height: 232px; overflow-y: auto;
            background: #1e232b; border: 1px solid #3b5bb5; border-radius: 10px; }
+  #peernote { text-align: center; color: #e0a040; min-height: 1.2em; font-size: 14px; }
   #peers li { padding: 12px; text-align: center; font-size: 20px; cursor: pointer; }
   #peers li.sel { background: #2e3744; font-weight: 700; }
   #hint { text-align: center; color: #8a94a3; font-size: 13px; margin: 8px 0; }
@@ -35,6 +36,7 @@
   </form>
   <ul id="peers"></ul>
   <div id="hint">Up / Down to choose, Enter to call or hang up</div>
+  <div id="peernote"></div>
   <div class="row"><button id="call" disabled>Call</button><button id="hang" disabled>Disconnect</button></div>
 </main>
 <script>
@@ -88,6 +90,9 @@ async function loadPeers() {
   try {
     const r = await fetch("/peers", { headers: headers() });
     if (!r.ok) return;
+    const note = { "no-login": "Waiting for this phone's login…", refused: "The server refused this phone's login",
+                   unreachable: "Cannot reach the server; showing the last list", bad: "The server's answer was not understood" };
+    $("peernote").textContent = note[r.headers.get("X-Peers-Status")] || "";
     peers = (await r.text()).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("sip:"))
       .map((l) => { const sp = l.indexOf(" "); return { uri: sp < 0 ? l : l.slice(0, sp), name: sp < 0 ? l.slice(4) : l.slice(sp + 1) }; });
     selected = Math.min(selected, Math.max(0, peers.length - 1));

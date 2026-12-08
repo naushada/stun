@@ -18,7 +18,7 @@ S = "${WORKDIR}/stun-src"
 PV = "1.0"
 
 DEPENDS = "libevent openssl lua sofia-sip ortp bctoolbox"
-RDEPENDS:${PN} = "alsa-lib ca-certificates"
+RDEPENDS:${PN} = "alsa-lib ca-certificates curl"
 
 inherit cmake pkgconfig systemd
 

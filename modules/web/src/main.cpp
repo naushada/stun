@@ -2,7 +2,7 @@
 // See modules/web/README.md. The browser talks HTTP; the SIP client talks the
 // line protocol of softphone/SPEC.md section 4 over its stdin and stdout.
 //
-//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] -- client command...
+//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...
 //
 //   GET  /          the page (web-dir/index.html)
 //   GET  /events    server-sent events: one "data:" line per line the client writes
@@ -45,6 +45,7 @@ constexpr std::size_t kMaxBody = 1024;
 constexpr std::size_t kMaxPage = 1 << 20;
 constexpr int kKeepaliveSeconds = 15;
 constexpr int kStopSeconds = 5;
+constexpr int kFetchSeconds = 10;           // one try at the peer list, in all
 
 struct Config {
     std::string address = "127.0.0.1";
@@ -52,6 +53,9 @@ struct Config {
     std::string token;
     std::string web_dir = "/usr/share/stun/web";
     std::string peers_file;
+    std::string server;       // URL of the peer list on the server; empty = use peers_file
+    std::string serial;       // the device's user name on the server
+    int refresh = 30;         // seconds between two fetches
     std::vector<std::string> client;
 };
 
@@ -66,6 +70,11 @@ struct Bridge {
     std::string state;  // the last status line, for a browser that connects late
     bool stopping = false;
     int exit_code = 0;
+    // the peer list from the server
+    std::string list_password;               // from the DEVICE line; never leaves the bridge
+    std::string peers_text;                  // the last good list
+    std::string peers_status = "no-login";   // ok, no-login, refused, unreachable, bad
+    bool fetching = false;
 };
 
 Bridge g;
@@ -93,12 +102,152 @@ void broadcast(const std::string& line) {
     for (evhttp_request* w : g.watchers) send_chunk(w, frame);
 }
 
+// ---- the peer list from the server ------------------------------------------------
+// One curl child process per fetch. The login goes to curl's standard input
+// (-K -), never on its command line, where "ps" would show it.
+
+struct Fetch {
+    pid_t pid = -1;
+    bufferevent* out = nullptr;
+    std::string data;
+};
+
+void set_peers_status(const char* status) {
+    if (g.peers_status == status) return;
+    g.peers_status = status;
+    log(std::string("peer list: ") + status);
+}
+
+// Only "sip:..." lines, and not the device's own entry.
+std::string keep_peers(const std::string& body) {
+    const std::string own = g.config.serial.empty() ? "" : "sip:" + g.config.serial + "@";
+    std::istringstream in(body);
+    std::string line, out;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.compare(0, 4, "sip:") != 0) continue;
+        if (!own.empty() && line.compare(0, own.size(), own) == 0) continue;
+        out += line + "\n";
+    }
+    return out;
+}
+
+// A value inside curl's config file: no quote, backslash or control byte.
+bool config_safe(const std::string& v) {
+    for (unsigned char c : v)
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') return false;
+    return true;
+}
+
+void fetch_read_cb(bufferevent* bev, void* arg) {
+    auto* f = static_cast<Fetch*>(arg);
+    evbuffer* in = bufferevent_get_input(bev);
+    const std::size_t n = evbuffer_get_length(in);
+    if (f->data.size() + n > kMaxPage + 16) {  // too much: stop reading, the result will be "bad"
+        evbuffer_drain(in, n);
+        f->data.assign(kMaxPage + 17, 'x');
+        return;
+    }
+    const std::size_t old = f->data.size();
+    f->data.resize(old + n);
+    evbuffer_remove(in, &f->data[old], n);
+}
+
+void fetch_event_cb(bufferevent* bev, short what, void* arg) {
+    if (!(what & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
+    auto* f = static_cast<Fetch*>(arg);
+    int status = 0;
+    ::waitpid(f->pid, &status, 0);  // the pipe is closed: curl is ending
+    g.fetching = false;
+    // curl printed the body, a newline and the HTTP status (-w).
+    const std::size_t cut = f->data.rfind('\n');
+    const int code = (WIFEXITED(status) && WEXITSTATUS(status) == 0 && cut != std::string::npos &&
+                      f->data.size() <= kMaxPage) ? std::atoi(f->data.c_str() + cut + 1) : 0;
+    if (code == 0) {
+        set_peers_status(f->data.size() > kMaxPage ? "bad" : "unreachable");
+    } else if (code == 401 || code == 403) {
+        set_peers_status("refused");
+    } else if (code != 200) {
+        set_peers_status("bad");
+    } else {
+        g.peers_text = keep_peers(f->data.substr(0, cut));
+        set_peers_status("ok");
+    }
+    bufferevent_free(bev);
+    delete f;
+}
+
+void fetch_peers() {
+    if (g.config.server.empty() || g.fetching || g.stopping) return;
+    if (g.list_password.empty()) return set_peers_status("no-login");
+    const std::string& url = g.config.server;
+    if ((url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) ||
+        !config_safe(url) || !config_safe(g.config.serial) || !config_safe(g.list_password))
+        return set_peers_status("bad");
+    const std::string config = "url = \"" + url + "\"\nuser = \"" + g.config.serial + ":" + g.list_password + "\"\n";
+
+    int in[2], out[2];
+    if (::pipe(in) != 0) return set_peers_status("unreachable");
+    if (::pipe(out) != 0) {
+        ::close(in[0]); ::close(in[1]);
+        return set_peers_status("unreachable");
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        for (int fd : {in[0], in[1], out[0], out[1]}) ::close(fd);
+        return set_peers_status("unreachable");
+    }
+    if (pid == 0) {
+        ::dup2(in[0], 0);
+        ::dup2(out[1], 1);
+        const int null = ::open("/dev/null", O_WRONLY);
+        if (null >= 0) ::dup2(null, 2);
+        for (int fd = 3; fd < 64; ++fd) ::close(fd);
+        ::execlp("curl", "curl", "-s", "-K", "-", "--max-time", std::to_string(kFetchSeconds).c_str(),
+                 "--connect-timeout", "5", "--proto", "=http,https", "-w", "\n%{http_code}", nullptr);
+        ::_exit(127);
+    }
+    ::close(in[0]);
+    ::close(out[1]);
+    (void)!::write(in[1], config.data(), config.size());  // small: fits the pipe
+    ::close(in[1]);
+    ::fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    evutil_make_socket_nonblocking(out[0]);
+    auto* f = new Fetch;
+    f->pid = pid;
+    f->out = bufferevent_socket_new(g.base, out[0], BEV_OPT_CLOSE_ON_FREE);
+    bufferevent_setcb(f->out, fetch_read_cb, nullptr, fetch_event_cb, f);
+    bufferevent_enable(f->out, EV_READ);
+    g.fetching = true;
+}
+
+void refresh_cb(evutil_socket_t, short, void*) { fetch_peers(); }
+
+// The Raspberry Pi's serial number, when -n is not given.
+std::string device_serial() {
+    std::ifstream f("/proc/device-tree/serial-number", std::ios::binary);
+    std::string text;
+    std::getline(f, text, '\0');
+    return text;
+}
+
 // ---- the client process ----------------------------------------------------
 
 void stop_all(int code);
 
+void fetch_peers();
+
 void on_client_line(const std::string& line) {
-    if (line.compare(0, 7, "DEVICE ") == 0 || line == "DEVICE") return;  // a login: never shown
+    if (line.compare(0, 7, "DEVICE ") == 0 || line == "DEVICE") {  // a login: never shown
+        std::istringstream in(line);
+        std::string word, password;
+        in >> word >> password;
+        if (!password.empty() && password != g.list_password) {
+            g.list_password = password;
+            fetch_peers();
+        }
+        return;
+    }
     if (is_state(line)) g.state = line;
     broadcast(line);
 }
@@ -299,6 +448,10 @@ void request_cb(evhttp_request* req, void*) {
     if (path == "/events" && !post) return handle_events(req);
     if (path == "/command" && post) return handle_command(req);
     if (path == "/peers" && !post) {
+        if (!g.config.server.empty()) {  // from the server: the status says how fresh it is
+            evhttp_add_header(evhttp_request_get_output_headers(req), "X-Peers-Status", g.peers_status.c_str());
+            return reply(req, 200, "text/plain; charset=utf-8", g.peers_text);
+        }
         std::string text;
         if (g.config.peers_file.empty() || !read_file(g.config.peers_file, text)) return reply(req, 404, "text/plain", "no list\n");
         return reply(req, 200, "text/plain; charset=utf-8", text);
@@ -312,10 +465,13 @@ void keepalive_cb(evutil_socket_t, short, void*) {
 
 int usage(int code) {
     std::fprintf(stderr,
-                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] -- client command...\n"
+                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...\n"
                  "  -b  address to listen on (default 127.0.0.1); another address needs a token\n"
                  "  -p  port (default 8080; 0 picks one and prints it)\n"
-                 "  -t  token the browser must send (or the environment variable WEB_BRIDGE_TOKEN)\n");
+                 "  -t  token the browser must send (or the environment variable WEB_BRIDGE_TOKEN)\n"
+                 "  -S  URL of the peer list on the server (needs curl); the login comes from the client's DEVICE line\n"
+                 "  -n  the device's user name on the server (default: the Pi's serial number)\n"
+                 "  -r  seconds between two fetches of the list (default 30)\n");
     return code;
 }
 
@@ -324,18 +480,22 @@ int usage(int code) {
 int main(int argc, char** argv) {
     if (const char* t = std::getenv("WEB_BRIDGE_TOKEN")) g.config.token = t;
     int c;
-    while ((c = ::getopt(argc, argv, "b:p:t:d:P:h")) != -1) {
+    while ((c = ::getopt(argc, argv, "b:p:t:d:P:S:n:r:h")) != -1) {
         switch (c) {
         case 'b': g.config.address = optarg; break;
         case 'p': g.config.port = std::atoi(optarg); break;
         case 't': g.config.token = optarg; break;
         case 'd': g.config.web_dir = optarg; break;
         case 'P': g.config.peers_file = optarg; break;
+        case 'S': g.config.server = optarg; break;
+        case 'n': g.config.serial = optarg; break;
+        case 'r': g.config.refresh = std::atoi(optarg); break;
         default: return usage(c == 'h' ? 0 : 2);
         }
     }
     for (int i = optind; i < argc; ++i) g.config.client.push_back(argv[i]);
-    if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535) return usage(2);
+    if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535 || g.config.refresh < 1) return usage(2);
+    if (!g.config.server.empty() && g.config.serial.empty()) g.config.serial = device_serial();
     if (!loopback(g.config.address) && g.config.token.empty()) {
         std::fprintf(stderr, "web-bridge: listening on %s needs a token (-t or WEB_BRIDGE_TOKEN)\n", g.config.address.c_str());
         return 2;
@@ -374,6 +534,10 @@ int main(int argc, char** argv) {
     timeval every{kKeepaliveSeconds, 0};
     event* keep = event_new(g.base, -1, EV_PERSIST, keepalive_cb, nullptr);
     event_add(keep, &every);
+    if (!g.config.server.empty()) {
+        timeval again{g.config.refresh, 0};
+        event_add(event_new(g.base, -1, EV_PERSIST, refresh_cb, nullptr), &again);
+    }
 
     log("listening on " + g.config.address + ":" + std::to_string(port));
     event_base_dispatch(g.base);

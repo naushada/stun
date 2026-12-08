@@ -16,7 +16,7 @@ browser ──HTTP──▶ web-bridge ──stdin/stdout pipes──▶ sip-cli
 ```
 
 ```sh
-web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] -- client command...
+web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...
 web-bridge -p 8080 -P /tmp/peers.txt -- sip-client -c /usr/share/stun/config/sip-device.lua -a control
 ```
 
@@ -28,7 +28,7 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
 | `GET /` | the page |
 | `GET /events` | server-sent events: `data: <line>` for each line the client writes. A browser that connects late first gets the last status line |
 | `POST /command` | one line to the client: `CALL <sip-uri>`, `HANGUP` or `ACCOUNT <user> <password>`. Needs the header `X-Softphone: 1` |
-| `GET /peers` | the peers file (`sip:... name` per line) given with `-P` |
+| `GET /peers` | the peer list (`sip:... name` per line): from the server with `-S`, else the file given with `-P`. With `-S` the header `X-Peers-Status` is `ok`, `no-login`, `refused`, `unreachable` or `bad`, and the body is the last good list |
 
 ## Safety
 
@@ -48,10 +48,18 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
 - The page writes everything it receives with `textContent`, never as HTML, and
   is served with a Content-Security-Policy.
 
+## Peer list from the server
+
+`-S https://server/device/peers.txt` makes the bridge fetch the list itself, every
+`-r` seconds (30), with a `curl` child process. The user name is `-n` (default: the
+Pi's serial number); the password is the list password from the client's `DEVICE`
+line, kept inside the bridge and given to curl on its standard input (not on the
+command line). Only `sip:` lines are kept, without the device's own entry. A failed
+fetch keeps the last good list and sets `X-Peers-Status`; the page shows a note.
+No fetch is made until the client has sent its `DEVICE` line.
+
 ## Not done
 
-- **Peer list from the server:** the Java screen fetches it with the device's
-  login (`DEVICE` line); here the bridge does not, so the list comes from a file.
 - **Enrolment** (activation code) and the **Wi-Fi screen**: not in the page yet.
 - **Starting it at boot** and **a kiosk browser on the Pi**: not written.
 - Same-origin only: the browser must open the page from the bridge itself.

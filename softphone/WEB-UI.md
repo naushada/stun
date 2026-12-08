@@ -52,7 +52,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    *Done when:* a call is made and ended from the browser with sound both ways,
    and what was seen is written in `modules/web/README.md`.
    Needs the Pi, on a good power supply.
-2. (**not started**) **Peer list from the server.** The bridge fetches `peers.txt` with the device
+2. (**built**, tested in the container with a fake server; not tried against the real one) **Peer list from the server.** The bridge fetches `peers.txt` with the device
    list login (from the `DEVICE` line, kept inside the bridge) over HTTPS and
    refreshes it; the page reads `/peers` as now.
    *Done when:* the list matches the server's, and a wrong login or an offline
