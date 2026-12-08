@@ -62,6 +62,9 @@ No fetch is made until the client has sent its `DEVICE` line.
 
 ## Enrolment
 
+The steps for a new device, end to end, are in [softphone/ONBOARDING.md](../../softphone/ONBOARDING.md),
+including opening this page over an SSH tunnel.
+
 `-E https://name` (plain `http` only to this machine, for tests) turns on enrolment
 ([ENROLLMENT.md](../../softphone/ENROLLMENT.md)); `-n` must be the device's serial
 number (default: the Pi's). The list is then fetched from `<name>/device/peers.txt`

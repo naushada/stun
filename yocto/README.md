@@ -154,6 +154,9 @@ These tools do not verify against our hash and do not add the Wi-Fi seed.
 
 ## 6. First boot
 
+For the whole path from a flashed card to a registered phone (activation code, Wi-Fi,
+the web page over SSH) see [../softphone/ONBOARDING.md](../softphone/ONBOARDING.md).
+
 1. Eject the card, put it in the Pi, plug in the Ethernet cable, then the power.
 2. Wait about a minute. Find the address: your router's client list, or
    `ping raspberrypi.local` / `dns-sd -B _ssh._tcp`. Do not guess: an address you

@@ -140,6 +140,8 @@ Changes to what exists:
 - Selling to others needs more than this design: backups of device records,
   updates in the field, privacy terms.
 
+The steps to enrol a device in practice are in [ONBOARDING.md](ONBOARDING.md).
+
 ## 11. Tasks, one at a time
 
 1. This design: **approved**.
