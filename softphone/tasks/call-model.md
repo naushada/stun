@@ -1,3 +1,5 @@
+STATUS: DONE (implemented and committed)
+
 Write softphone/ui/src/softphone/CallModel.java (Java 25, no libraries): the
 softphone's call state, with no UI code and no I/O.
 

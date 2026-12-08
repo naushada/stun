@@ -1,3 +1,5 @@
+STATUS: DONE (implemented and committed)
+
 Write softphone/ui/src/softphone/EventParser.java (Java 25, no libraries):
 
     package softphone;
