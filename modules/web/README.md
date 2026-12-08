@@ -16,7 +16,7 @@ browser ──HTTP──▶ web-bridge ──stdin/stdout pipes──▶ sip-cli
 ```
 
 ```sh
-web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...
+web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-w wifi-helper] [-W seconds] [-n serial] [-r seconds] -- client command...
 web-bridge -p 8080 -P /tmp/peers.txt -- sip-client -c /usr/share/stun/config/sip-device.lua -a control
 ```
 
@@ -29,6 +29,7 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
 | `GET /events` | server-sent events: `data: <line>` for each line the client writes. A browser that connects late first gets the last status line |
 | `POST /command` | one line to the client: `CALL <sip-uri>`, `HANGUP` or `ACCOUNT <user> <password>`. Needs the header `X-Softphone: 1` |
 | `POST /enrol` | the activation code, as the body (with `-E`): `204` taken, `400` not a code, `409` no code is asked for now |
+| `POST /wifi` | an answer of the Wi-Fi screen (with `-w`): `choose <key>`, `password <text>`, `cancel` or `interrupt`; `204`, or `400` for anything else |
 | `GET /peers` | the peer list (`sip:... name` per line): from the server with `-S`, else the file given with `-P`. With `-S` the header `X-Peers-Status` is `ok`, `no-login`, `refused`, `unreachable` or `bad`, and the body is the last good list |
 
 ## Safety
@@ -76,13 +77,32 @@ unless `-S` is given.
 - The logic is `src/enrol.cpp` (no I/O; `test/enrol_test.cpp`), a port of
   `EnrolFlow.java` and `Enrolment.java`. The codes and passwords never reach the
   browser, a log or a command line (curl reads them from its standard input).
-- Not done: waiting for the network and the right time before the code is asked
-  for (the Pi has no clock until the network sets it). Until then a confirm or
-  enrol fails and is retried.
+- With `-w`, the server is not asked until the Wi-Fi screen is done. The right time
+  (the Pi has no clock until the network sets it) is not waited for: a request made
+  too early fails and is retried.
+
+## Wi-Fi
+
+`-w "wifi-helper -i /run/wpa_supplicant/wlan0"` starts `wifi-helper` as a second
+program with pipes ([SPEC.md](../../softphone/SPEC.md) section 7c). The words are
+split at spaces. Its steps are `src/wifi.cpp` (no I/O; `test/wifi_test.cpp`), a port
+of `WifiFlow.java`.
+
+- The page gets `WIFI {json}` (`kind` auto, waiting, list, password or done; a
+  title; the items; the countdown seconds) whenever the screen changes, also when
+  it connects late. While the screen is not `done` it hides everything else.
+- Tapping an item sends `choose <key>`: the saved network, a found network (its
+  name as hex), "Scan again" or "Skip Wi-Fi". A secured network asks for the
+  password. With a saved network the list counts down (`-W`, 15 s) and then uses it.
+- With `-E` the saved network is tried first, unasked; the list appears only if
+  nothing is saved or it fails. Tapping the title while it connects opens the list
+  once the attempt ends.
+- A password goes from the page to the helper and nowhere else: not to the
+  browser, not to a log (only the first word of a command is logged). A password
+  with a control byte is refused. If the helper ends, the screen is done.
 
 ## Not done
 
-- The **Wi-Fi screen**: not in the page yet.
 - **Starting it at boot** and **a kiosk browser on the Pi**: not written.
 - Same-origin only: the browser must open the page from the bridge itself.
 

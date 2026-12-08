@@ -406,6 +406,143 @@ p, port = start()
 check(command(port, "kmwfzrtqbn") == 404, "no -E: /enrol is not there")
 p.send_signal(signal.SIGTERM); p.wait(timeout=10)
 
+# ---- the Wi-Fi screen: wifi-helper is a second program with pipes
+FAKE_WIFI = """#!/bin/sh
+while IFS= read -r line; do
+  echo "$line" >> "$WLOG"
+  case "$line" in
+    SCAN) echo "NETWORK 486f6d65 -40 secured"; echo "NETWORK 43616665 -70 open"; echo SCAN_END ;;
+    "CONNECT 486f6d65 secretwifipw") echo CONNECTED ;;
+    "CONNECT 486f6d65 "*) echo "FAILED wrong password" ;;
+    CONNECT*) echo CONNECTED ;;
+    USE_SAVED) echo "${SAVED:-CONNECTED}" ;;
+    QUIT) exit 0 ;;
+  esac
+done
+"""
+
+
+def helper(d, body=FAKE_WIFI):
+    path = os.path.join(d, "wifi-helper.sh")
+    with open(path, "w") as f:
+        f.write(body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def wifi(port, text, headers=POST):
+    return req(port, "POST", "/wifi", text, headers)[0]
+
+
+def next_wifi(resp, kind=None, tries=30):
+    for _ in range(tries):
+        line = next_data(resp, tries=3)
+        if line and line.startswith("WIFI "):
+            v = json.loads(line[5:])
+            if kind is None or v["kind"] == kind:
+                return v
+    return None
+
+
+d = tempfile.mkdtemp()
+wlog = os.path.join(d, "wifi.log")
+p, port = start(["-w", helper(d), "-W", "1"], env={"WLOG": wlog}, peers_file=False)
+c, r = events(port)
+v = next_wifi(r, "list")
+check(v is not None and [i["label"] for i in v["items"]] == ["Saved network", "Home", "Cafe (open)", "Scan again", "Skip Wi-Fi"],
+      "wifi: the page gets the list the helper found")
+check(wait_for(wlog, "SCAN"), "wifi: the helper was asked to scan at the start")
+# nothing chosen: the saved network is used when the countdown ends
+check(wait_for(wlog, "USE_SAVED", tries=40), "wifi: the saved network is used when the countdown runs out")
+check(next_wifi(r, "done") is not None, "wifi: and the screen is done when it connects")
+c.close()
+c, r = events(port)
+check(next_wifi(r, "done") is not None, "wifi: a late browser gets the view")
+c.close()
+p.send_signal(signal.SIGTERM)
+check(p.wait(timeout=10) == 0, "wifi: SIGTERM ends the bridge and the helper")
+
+# choose, password, connect; the password goes to the helper only
+d = tempfile.mkdtemp()
+wlog = os.path.join(d, "wifi.log")
+p, port = start(["-w", helper(d), "-W", "600"], env={"WLOG": wlog}, peers_file=False)
+c, r = events(port)
+next_wifi(r, "list")
+check(wifi(port, "choose 486f6d65") == 204, "wifi: a network is chosen")
+v = next_wifi(r, "password")
+check(v is not None and v["title"] == "Password for Home", "wifi: the page is asked for the password")
+wifi(port, "password short")
+v = next_wifi(r, "password")
+check(v is not None and v["title"].startswith("8 to 63"), "wifi: a short password is refused by the screen")
+wifi(port, "password wrongpassword")
+v = next_wifi(r, "list")
+check(v is not None and v["title"] == "Could not connect: wrong password", "wifi: a failed connection shows the reason")
+wifi(port, "choose 486f6d65")
+wifi(port, "password secretwifipw")
+check(next_wifi(r, "done") is not None, "wifi: the right password connects")
+log_text = open(wlog).read()
+check("CONNECT 486f6d65 secretwifipw" in log_text, "wifi: the helper got the password")
+seen = []
+c.sock.settimeout(1.0)
+try:
+    for _ in range(20):
+        t = next_data(r, tries=1)
+        if t:
+            seen.append(t)
+except (TimeoutError, OSError):
+    pass
+check(all("secretwifipw" not in l and "wrongpassword" not in l for l in seen), "wifi: the browser never sees a password")
+c.close()
+p.send_signal(signal.SIGTERM)
+check(p.wait(timeout=10) == 0, "wifi: the bridge ends")
+errors = p.stderr.read()
+check("secretwifipw" not in errors and "wrongpassword" not in errors, "wifi: no password in the log")
+
+# what is refused
+d = tempfile.mkdtemp()
+p, port = start(["-w", helper(d)], env={"WLOG": os.path.join(d, "w.log")}, peers_file=False)
+check(wifi(port, "nonsense") == 400, "wifi: a word that is not an answer is refused")
+check(wifi(port, "choose 48\nQUIT") == 400, "wifi: a newline is refused")
+check(wifi(port, "password " + "x" * 200) == 413, "wifi: a long body is refused")
+check(wifi(port, "cancel", {}) == 403, "wifi: no X-Softphone header: refused")
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+p, port = start()
+check(wifi(port, "cancel") == 404, "no -w: /wifi is not there")
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+# the helper is gone: the screen is done
+d = tempfile.mkdtemp()
+p, port = start(["-w", helper(d, "#!/bin/sh\nexit 0\n")], peers_file=False)
+c, r = events(port)
+check(next_wifi(r, "done") is not None, "wifi: the helper has gone: the page carries on")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+# an enrolled device: the saved network unasked; enrolment waits for the network
+es = EnrolServer()
+d = tempfile.mkdtemp()
+wlog = os.path.join(d, "wifi.log")
+log = os.path.join(d, "client.log")
+p, port = start(["-E", es.url, "-n", SERIAL, "-r", "1", "-w", helper(d), "-W", "600"], script=FAKE_CLIENT,
+                env={"LOG": log, "WLOG": wlog, "SAVED": "FAILED no answer"}, peers_file=False)
+c, r = events(port)
+v = next_wifi(r, "list")
+check(v is not None and v["title"] == "Could not connect: no answer", "wifi: the saved network fails: the list, with the reason")
+check(open(wlog).read().startswith("USE_SAVED\nSCAN"), "wifi: an enrolled device tried the saved network first")
+check(command(port, "kmwfzrtqbn") == 204, "wifi: a code can be given meanwhile")
+time.sleep(3.5)
+check(not es.posts, "wifi: the server is not asked while there is no network")
+wifi(port, "choose 43616665")
+check(next_wifi(r, "done") is not None, "wifi: the open network connects")
+for _ in range(100):
+    if es.posts:
+        break
+    time.sleep(0.1)
+check(es.posts and es.posts[0][0] == "/enrol", "wifi: with the network, enrolment goes on")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+es.stop()
+
 # ---- the client ends: the bridge ends too
 p, port = start(script="#!/bin/sh\necho REGISTERED\nsleep 1\nexit 3\n")
 check(p.wait(timeout=10) != 0, "the bridge ends with the client (and says it failed)")

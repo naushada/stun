@@ -2,12 +2,13 @@
 // See modules/web/README.md. The browser talks HTTP; the SIP client talks the
 // line protocol of softphone/SPEC.md section 4 over its stdin and stdout.
 //
-//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...
+//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-w wifi-helper] [-n serial] [-r seconds] -- client command...
 //
 //   GET  /          the page (web-dir/index.html)
 //   GET  /events    server-sent events: one "data:" line per line the client writes
 //   POST /command   one command line for the client (CALL, HANGUP or ACCOUNT)
 //   POST /enrol     the activation code (with -E); the bridge does the rest
+//   POST /wifi      an answer of the Wi-Fi screen (with -w)
 //   GET  /peers     the peers file, if one was given
 //
 // Not forwarded to the browser: DEVICE lines (they carry a login).
@@ -30,6 +31,7 @@
 #include <cctype>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +44,7 @@
 #include <vector>
 
 #include "enrol.h"
+#include "wifi.h"
 
 namespace {
 
@@ -59,8 +62,10 @@ struct Config {
     std::string web_dir = "/usr/share/stun/web";
     std::string peers_file;
     std::string server;       // URL of the peer list on the server; empty = use peers_file
+    std::vector<std::string> wifi;  // the wifi-helper command; empty = no Wi-Fi screen
     std::string enrol;        // URL of the enrolment server (https://name); empty = no enrolment
     std::string serial;       // the device's user name on the server
+    int wifi_wait = web::kWifiWaitSeconds;  // seconds before the saved network is used
     int refresh = 30;         // seconds between two fetches
     std::vector<std::string> client;
 };
@@ -84,6 +89,14 @@ struct Bridge {
     // enrolment
     web::EnrolFlow flow;
     std::string enrol_view;                  // the last NEED_CODE/ENROLLING line sent to browsers
+    // Wi-Fi: the second program, wifi-helper
+    web::WifiFlow wifi_flow;
+    pid_t wifi_child = -1;
+    bufferevent* from_wifi = nullptr;
+    bufferevent* to_wifi = nullptr;
+    std::string wifi_view;                   // the last view as JSON, for a browser that connects late
+    bool wifi_done = true;                   // false while the Wi-Fi screen is up
+    unsigned wifi_generation = 0;            // changes with every view: an old countdown does nothing
 };
 
 Bridge g;
@@ -349,6 +362,10 @@ void enrol_post(const std::string& path, const std::string& body, bool confirmin
 
 void enrol_step(const web::Step& step) {
     if (g.stopping) return;
+    if (!g.wifi_done && step.kind != web::Step::Kind::Send) {  // no network yet: look again in a moment
+        enrol_run({web::Step{step.kind, std::chrono::seconds(2), step.text}});
+        return;
+    }
     switch (step.kind) {
     case web::Step::Kind::Enrol:
         return enrol_post("/enrol", web::enrol_body(g.config.serial, step.text), false);
@@ -430,34 +447,119 @@ void client_event_cb(bufferevent*, short what, void*) {
     }
 }
 
-bool start_client() {
-    int commands[2], events[2];  // bridge writes commands[1]; bridge reads events[0]
-    if (::pipe(commands) != 0 || ::pipe(events) != 0) return false;
-    g.child = ::fork();
-    if (g.child < 0) return false;
-    if (g.child == 0) {
+// Starts a program with pipes: the bridge writes `to` and reads `from`.
+bool spawn(const std::vector<std::string>& args, pid_t& pid, bufferevent*& from, bufferevent*& to,
+           bufferevent_data_cb read, bufferevent_event_cb events) {
+    int commands[2], out[2];  // bridge writes commands[1]; bridge reads out[0]
+    if (::pipe(commands) != 0 || ::pipe(out) != 0) return false;
+    pid = ::fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
         ::dup2(commands[0], 0);
-        ::dup2(events[1], 1);
-        for (int fd : {commands[0], commands[1], events[0], events[1]}) ::close(fd);
+        ::dup2(out[1], 1);
+        for (int fd : {commands[0], commands[1], out[0], out[1]}) ::close(fd);
         std::vector<char*> argv;
-        for (auto& a : g.config.client) argv.push_back(const_cast<char*>(a.c_str()));
+        for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
         argv.push_back(nullptr);
         ::execvp(argv[0], argv.data());
         std::fprintf(stderr, "web-bridge: cannot start %s: %s\n", argv[0], std::strerror(errno));
         ::_exit(127);
     }
     ::close(commands[0]);
-    ::close(events[1]);
-    for (int fd : {commands[1], events[0]}) {
+    ::close(out[1]);
+    for (int fd : {commands[1], out[0]}) {
         evutil_make_socket_nonblocking(fd);
         ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
-    g.from_client = bufferevent_socket_new(g.base, events[0], BEV_OPT_CLOSE_ON_FREE);
-    g.to_client = bufferevent_socket_new(g.base, commands[1], BEV_OPT_CLOSE_ON_FREE);
-    if (!g.from_client || !g.to_client) return false;
-    bufferevent_setcb(g.from_client, read_cb, nullptr, client_event_cb, nullptr);
-    bufferevent_enable(g.from_client, EV_READ);
-    bufferevent_enable(g.to_client, EV_WRITE);
+    from = bufferevent_socket_new(g.base, out[0], BEV_OPT_CLOSE_ON_FREE);
+    to = bufferevent_socket_new(g.base, commands[1], BEV_OPT_CLOSE_ON_FREE);
+    if (!from || !to) return false;
+    bufferevent_setcb(from, read, nullptr, events, nullptr);
+    bufferevent_enable(from, EV_READ);
+    bufferevent_enable(to, EV_WRITE);
+    return true;
+}
+
+bool start_client() {
+    return spawn(g.config.client, g.child, g.from_client, g.to_client, read_cb, client_event_cb);
+}
+
+// ---- Wi-Fi: the screen's steps are in wifi.cpp; here wifi-helper's pipes and the countdown ----
+
+void wifi_publish();
+
+// A command for the helper. It may hold a password: only its first word is ever logged.
+void wifi_send(const std::optional<std::string>& command) {
+    if (!command || !g.to_wifi) return;
+    log("wifi " + command->substr(0, command->find(' ')));
+    bufferevent_write(g.to_wifi, (*command + "\n").data(), command->size() + 1);
+}
+
+void wifi_publish() {
+    web::WifiView view = g.wifi_flow.view();
+    if (view.seconds > 0) view.seconds = g.config.wifi_wait;
+    g.wifi_done = view.kind == web::WifiView::Kind::Done;
+    const std::string json = web::to_json(view);
+    if (json == g.wifi_view) return;
+    g.wifi_view = json;
+    broadcast("WIFI " + json);
+    const unsigned generation = ++g.wifi_generation;
+    if (view.kind == web::WifiView::Kind::List && view.seconds > 0) {  // the saved network is used when this runs out
+        timeval after{view.seconds, 0};
+        event_base_once(g.base, -1, EV_TIMEOUT,
+                        [](evutil_socket_t, short, void* arg) {
+                            if (g.stopping || g.wifi_generation != static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(arg))) return;
+                            wifi_send(g.wifi_flow.expired());
+                            wifi_publish();
+                        },
+                        reinterpret_cast<void*>(static_cast<std::uintptr_t>(generation)), &after);
+    }
+}
+
+void wifi_read_cb(bufferevent* bev, void*) {
+    evbuffer* in = bufferevent_get_input(bev);
+    char* raw;
+    std::size_t n;
+    while ((raw = evbuffer_readln(in, &n, EVBUFFER_EOL_LF)) != nullptr) {
+        std::string line(raw, n);
+        std::free(raw);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() > kMaxLine) continue;
+        wifi_send(g.wifi_flow.event(line));
+        wifi_publish();
+    }
+    if (evbuffer_get_length(in) > kMaxLine) evbuffer_drain(in, evbuffer_get_length(in));
+}
+
+void wifi_event_cb(bufferevent*, short what, void*) {
+    if (!(what & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
+    log("wifi-helper closed its output");
+    if (g.from_wifi) bufferevent_free(g.from_wifi);
+    if (g.to_wifi) bufferevent_free(g.to_wifi);
+    g.from_wifi = g.to_wifi = nullptr;
+    g.wifi_flow.closed();  // carry on without it
+    wifi_publish();
+}
+
+bool start_wifi() {
+    if (!spawn(g.config.wifi, g.wifi_child, g.from_wifi, g.to_wifi, wifi_read_cb, wifi_event_cb)) return false;
+    g.wifi_done = false;
+    wifi_send(g.wifi_flow.start());
+    wifi_publish();
+    return true;
+}
+
+// The browser's part: an item chosen, a password, back, or a press while connecting.
+// "choose <key>", "password <text>", "cancel", "interrupt". Returns false if it is not one of these.
+bool wifi_action(const std::string& body) {
+    const std::string word = body.substr(0, body.find(' '));
+    const std::string rest = body.size() > word.size() ? body.substr(word.size() + 1) : "";
+    if (word == "choose" && !rest.empty()) wifi_send(g.wifi_flow.choose(rest));
+    else if (word == "password" && body.size() > 9) wifi_send(g.wifi_flow.password(rest));
+    else if (word == "cancel" && body == word) wifi_send(g.wifi_flow.password(std::nullopt));
+    else if (word == "interrupt" && body == word) g.wifi_flow.interrupt();
+    else return false;
+    wifi_publish();
     return true;
 }
 
@@ -466,6 +568,7 @@ void stop_all(int code) {
     if (g.stopping) return;
     g.stopping = true;
     g.exit_code = code;
+    if (g.wifi_child > 0) ::kill(g.wifi_child, SIGTERM);
     if (g.to_client) {
         bufferevent_free(g.to_client);  // closes the client's stdin
         g.to_client = nullptr;
@@ -493,6 +596,7 @@ void stop_all(int code) {
 
 void on_child_exit(evutil_socket_t, short, void*) {
     int status = 0;
+    if (g.wifi_child > 0 && ::waitpid(g.wifi_child, &status, WNOHANG) == g.wifi_child) g.wifi_child = -1;
     if (g.child > 0 && ::waitpid(g.child, &status, WNOHANG) == g.child) {
         g.child = -1;
         log("the SIP client exited");
@@ -562,6 +666,7 @@ void handle_events(evhttp_request* req) {
     g.watchers.insert(req);
     evhttp_request_set_on_complete_cb(req, [](evhttp_request* r, void*) { g.watchers.erase(r); }, nullptr);
     send_chunk(req, ": connected\n\n");
+    if (!g.wifi_view.empty()) send_chunk(req, "data: WIFI " + g.wifi_view + "\n\n");
     if (!g.state.empty()) send_chunk(req, "data: " + g.state + "\n\n");
 }
 
@@ -599,6 +704,19 @@ void handle_enrol(evhttp_request* req) {
     reply(req, 204, "text/plain", "");
 }
 
+// The Wi-Fi screen's answers. The body may hold a password: it is never logged or sent on.
+void handle_wifi(evhttp_request* req) {
+    if (g.config.wifi.empty()) return reply(req, 404, "text/plain", "not found\n");
+    evbuffer* in = evhttp_request_get_input_buffer(req);
+    if (evbuffer_get_length(in) > 128) return reply(req, 413, "text/plain", "too long\n");
+    std::string body(evbuffer_get_length(in), '\0');
+    evbuffer_remove(in, &body[0], body.size());
+    for (unsigned char c : body)
+        if (c < 0x20 || c == 0x7f) return reply(req, 400, "text/plain", "not an answer\n");
+    if (!wifi_action(body)) return reply(req, 400, "text/plain", "not an answer\n");
+    reply(req, 204, "text/plain", "");
+}
+
 void request_cb(evhttp_request* req, void*) {
     const std::string path = evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) ?
                              evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) : "";
@@ -607,7 +725,7 @@ void request_cb(evhttp_request* req, void*) {
     if (method != EVHTTP_REQ_GET && !post) return reply(req, 405, "text/plain", "method\n");
 
     const bool page = path == "/" || path == "/index.html";
-    if (int code = refuse(req, !page, post && (path == "/command" || path == "/enrol"))) return reply(req, code, "text/plain", "refused\n");
+    if (int code = refuse(req, !page, post && (path == "/command" || path == "/enrol" || path == "/wifi"))) return reply(req, code, "text/plain", "refused\n");
 
     if (page && !post) {
         std::string html;
@@ -620,6 +738,7 @@ void request_cb(evhttp_request* req, void*) {
     if (path == "/events" && !post) return handle_events(req);
     if (path == "/command" && post) return handle_command(req);
     if (path == "/enrol" && post) return handle_enrol(req);
+    if (path == "/wifi" && post) return handle_wifi(req);
     if (path == "/peers" && !post) {
         if (!g.config.server.empty()) {  // from the server: the status says how fresh it is
             evhttp_add_header(evhttp_request_get_output_headers(req), "X-Peers-Status", g.peers_status.c_str());
@@ -638,13 +757,15 @@ void keepalive_cb(evutil_socket_t, short, void*) {
 
 int usage(int code) {
     std::fprintf(stderr,
-                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...\n"
+                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-w wifi-helper] [-n serial] [-r seconds] -- client command...\n"
                  "  -b  address to listen on (default 127.0.0.1); another address needs a token\n"
                  "  -p  port (default 8080; 0 picks one and prints it)\n"
                  "  -t  token the browser must send (or the environment variable WEB_BRIDGE_TOKEN)\n"
                  "  -S  URL of the peer list on the server (needs curl); the login comes from the client's DEVICE line\n"
                  "  -E  URL of the enrolment server (https://name): the page asks for an activation code, and the\n"
                  "      list is fetched from it unless -S is given\n"
+                 "  -w  the wifi-helper command (words split at spaces): the page shows the Wi-Fi screen first\n"
+                 "  -W  seconds before the saved network is used (default 15)\n"
                  "  -n  the device's user name on the server (default: the Pi's serial number)\n"
                  "  -r  seconds between two fetches of the list (default 30)\n");
     return code;
@@ -655,7 +776,7 @@ int usage(int code) {
 int main(int argc, char** argv) {
     if (const char* t = std::getenv("WEB_BRIDGE_TOKEN")) g.config.token = t;
     int c;
-    while ((c = ::getopt(argc, argv, "b:p:t:d:P:S:E:n:r:h")) != -1) {
+    while ((c = ::getopt(argc, argv, "b:p:t:d:P:S:E:w:W:n:r:h")) != -1) {
         switch (c) {
         case 'b': g.config.address = optarg; break;
         case 'p': g.config.port = std::atoi(optarg); break;
@@ -664,13 +785,19 @@ int main(int argc, char** argv) {
         case 'P': g.config.peers_file = optarg; break;
         case 'S': g.config.server = optarg; break;
         case 'E': g.config.enrol = optarg; break;
+        case 'W': g.config.wifi_wait = std::atoi(optarg); break;
+        case 'w': {
+            std::istringstream words(optarg);
+            for (std::string w; words >> w;) g.config.wifi.push_back(w);
+            break;
+        }
         case 'n': g.config.serial = optarg; break;
         case 'r': g.config.refresh = std::atoi(optarg); break;
         default: return usage(c == 'h' ? 0 : 2);
         }
     }
     for (int i = optind; i < argc; ++i) g.config.client.push_back(argv[i]);
-    if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535 || g.config.refresh < 1) return usage(2);
+    if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535 || g.config.refresh < 1 || g.config.wifi_wait < 1) return usage(2);
     while (g.config.enrol.size() > 8 && g.config.enrol.back() == '/') g.config.enrol.pop_back();
     if (!g.config.enrol.empty() && g.config.server.empty()) g.config.server = g.config.enrol + "/device/peers.txt";
     if (!g.config.server.empty() && g.config.serial.empty()) g.config.serial = device_serial();
@@ -703,6 +830,11 @@ int main(int argc, char** argv) {
     if (::getsockname(evhttp_bound_socket_get_fd(socket), reinterpret_cast<sockaddr*>(&bound), &len) == 0)
         port = ntohs(bound.ss_family == AF_INET6 ? reinterpret_cast<sockaddr_in6*>(&bound)->sin6_port
                                                   : reinterpret_cast<sockaddr_in*>(&bound)->sin_port);
+    if (!g.config.enrol.empty()) g.wifi_flow = web::WifiFlow::saved_first();  // an enrolled device uses its saved network unasked
+    if (!g.config.wifi.empty() && !start_wifi()) {
+        std::fprintf(stderr, "web-bridge: cannot start the Wi-Fi helper\n");
+        return 1;
+    }
     if (!start_client()) {
         std::fprintf(stderr, "web-bridge: cannot start the SIP client\n");
         return 1;

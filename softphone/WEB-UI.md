@@ -62,7 +62,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    client ([ENROLLMENT.md](ENROLLMENT.md)). `ENROL` becomes an
    allowed command, from the bridge only, never from the browser.
    *Done when:* a fresh Pi enrols from the page, as it did from the Java screen.
-4. (**not started**) **Wi-Fi.** The bridge starts `wifi-helper` as a second program with pipes;
+4. (**built**, tested in the container with a fake helper; not tried on a Pi) **Wi-Fi.** The bridge starts `wifi-helper` as a second program with pipes;
    the page shows the network list and asks for the password. Passwords never
    reach a log.
    *Done when:* a fresh Pi joins a 2.4 GHz network from the page and the saved
