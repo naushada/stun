@@ -146,7 +146,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
      The drawing and the view logic are pure functions with unit tests; a fake SSE server
      and fake buttons test the rest in the container, with no hardware. *Done when:* the
      tests pass and a frame can be written to a file for a look on the Mac.
-   - **9c. On the Pi.** A systemd service starts `oled-ui` after the bridge. A device with
+   - **9c. On the Pi** (**files done, script tested; the service not tried on a Pi**). A systemd service starts `oled-ui` after the bridge. A device with
      the bonnet sets `SOFTPHONE_AUTOANSWER=0` (the OLED is not a display that
      `softphone-run` can detect); the image sets it when the service is enabled. *Done when:*
      a call from the Cisco phone shows the caller and is accepted with button A, and a

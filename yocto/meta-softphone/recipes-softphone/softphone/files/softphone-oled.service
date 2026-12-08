@@ -1,0 +1,19 @@
+[Unit]
+Description=Softphone OLED screen and buttons
+# A client of the page's server: it starts after it, and retries until it is there.
+After=softphone.service
+Wants=softphone.service
+
+[Service]
+EnvironmentFile=/etc/softphone/softphone.env
+ExecStart=/usr/libexec/softphone-oled-run
+# Without the bonnet the screen does not answer and the program exits: try again later,
+# slowly, so that a device with no bonnet does not fill the log (SOFTPHONE_OLED=0 stops it).
+Restart=on-failure
+RestartSec=15
+# Only a root-owned state directory is read (the web token); nothing is written.
+StateDirectory=softphone
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

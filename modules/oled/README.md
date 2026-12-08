@@ -50,6 +50,19 @@ example for this bonnet and are **not checked**. Select may share a pin with the
 line on some revisions. Check Adafruit's guide for product 3531 and the board, and fix the default
 (or the service's options) before relying on them. The program does not use the reset line.
 
+## At boot
+
+`softphone-oled.service` (after `softphone.service`) runs `/usr/libexec/softphone-oled-run`, which starts
+`oled-ui` only when `SOFTPHONE_OLED=1` in `/etc/softphone/softphone.env` (default 0: a device without the
+bonnet does nothing, quietly) and the mode is `web`. Settings in the same file: `OLED_FLIP=1`,
+`OLED_I2C_ADDRESS`, `OLED_I2C_DEVICE`, `OLED_GPIO_CHIP`, `OLED_GPIO_LINES` (Up,Down,Select,A,B); the port is
+`SOFTPHONE_WEB_PORT`. `SOFTPHONE_OLED=1` also makes an incoming call ring instead of being answered at once.
+If the screen does not answer (no bonnet, no I2C), the program exits and systemd tries again every 15 s;
+see `journalctl -u softphone-oled`. The script is tested by `scripts/test-softphone-run.sh`; the service
+itself is not tried on a Pi.
+
+To use the bonnet: `SOFTPHONE_OLED=1` in `softphone.env`, then `systemctl restart softphone softphone-oled`.
+
 ## Looking at the screens without the bonnet
 
 ```sh

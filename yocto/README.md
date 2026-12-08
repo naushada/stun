@@ -202,6 +202,7 @@ key.
 |---|---|
 | `SOFTPHONE_ACTION=web` | the default: serves the web page (Wi-Fi, activation code, calls, Accept and Decline for an incoming call) |
 | `SOFTPHONE_ACTION=serve` | no page: registers and answers every incoming call, takes no commands |
+| `SOFTPHONE_OLED=1` | start `oled-ui` for the OLED bonnet (needs web mode; incoming calls ring instead of auto-answering). See [../modules/oled/README.md](../modules/oled/README.md) |
 | `SOFTPHONE_AUTOANSWER=1` or `0` | web: answer an incoming call at once, or let it ring until Accept. Unset: at once when no display is connected |
 | `SOFTPHONE_WEB_ADDRESS`, `SOFTPHONE_WEB_PORT` | web mode: `127.0.0.1` and `8080`. Another address needs a token in `/var/lib/softphone/web-token` |
 | `SOFTPHONE_ENROL=https://...` | web mode: the enrolment and peer list server |
@@ -222,7 +223,7 @@ gpiodetect                    # gpiochip0 for the buttons
 ```
 
 No `/dev/i2c-1`: check `grep i2c /boot/config.txt` (it must say `dtparam=i2c_arm=on`) and
-`lsmod | grep i2c`. The bonnet is not used by the softphone yet (task 9b).
+`lsmod | grep i2c`. To use the bonnet set `SOFTPHONE_OLED=1` in `softphone.env` and restart (see the table in section 8).
 
 An image built before the web bridge was added has no `/usr/bin/web-bridge`:
 rebuild (section 1) and reflash.

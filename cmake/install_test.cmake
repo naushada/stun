@@ -14,6 +14,7 @@ set(expected
     bin/stun-client
     bin/stun-server
     bin/turn-server
+    bin/oled-ui
     bin/web-bridge
     bin/wifi-helper
     share/stun/config/sip-prod.lua

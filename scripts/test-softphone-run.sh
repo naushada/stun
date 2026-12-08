@@ -118,5 +118,35 @@ mkdir -p "$work/state2"
 SOFTPHONE_ACTION=web sh "$connect"
 check $? "wifi-connect: does nothing in web mode"
 
+# the OLED service: off unless SOFTPHONE_OLED=1, and then oled-ui is given its settings
+oled=$(dirname "$script")/softphone-oled-run
+cat >"$work/bin/oled-ui" <<STUB
+#!/bin/sh
+for a in "\$@"; do echo "\$a"; done >"$work/oled-ui.args"
+echo "\${WEB_BRIDGE_TOKEN:-}" >"$work/oled-ui.token"
+STUB
+chmod +x "$work/bin/oled-ui"
+orun() {  # orun <env assignments...>
+    rm -f "$work/oled-ui.args" "$work/oled-ui.token"
+    env -i PATH="$PATH" SOFTPHONE_BIN="$work/bin" SOFTPHONE_STATE="$work/state" "$@" sh "$oled" 2>/dev/null
+}
+orun
+[ $? = 0 ] && [ ! -e "$work/oled-ui.args" ]
+check $? "oled: not started unless SOFTPHONE_OLED=1, and that is not a failure"
+orun SOFTPHONE_OLED=1 SOFTPHONE_ACTION=serve
+[ $? = 0 ] && [ ! -e "$work/oled-ui.args" ]
+check $? "oled: not started in serve mode (it needs the page's server)"
+orun SOFTPHONE_OLED=1
+[ "$(tr '\n' ' ' <"$work/oled-ui.args")" = "-p 8080 -i /dev/i2c-1 -a 0x3c -c /dev/gpiochip0 -g 17,22,4,5,6 " ]
+check $? "oled: the defaults"
+orun SOFTPHONE_OLED=1 SOFTPHONE_WEB_PORT=9000 OLED_I2C_ADDRESS=0x3d OLED_FLIP=1 OLED_GPIO_LINES=1,2,3,4,5
+[ "$(tr '\n' ' ' <"$work/oled-ui.args")" = "-p 9000 -i /dev/i2c-1 -a 0x3d -c /dev/gpiochip0 -g 1,2,3,4,5 -F " ]
+check $? "oled: the settings are passed on"
+[ "$(cat "$work/oled-ui.token")" = "$token" ] && ! grep -q "$token" "$work/oled-ui.args"
+check $? "oled: the page's token goes in the environment, not on the command line"
+run SOFTPHONE_ACTION=web SOFTPHONE_OLED=1 SOFTPHONE_DRM="$work/nothing" sh "$script" client
+[ "$(cat "$work/autoanswer")" = 0 ]
+check $? "autoanswer: off with the OLED, though no display is connected"
+
 echo "failures: $failures"
 [ "$failures" = 0 ]

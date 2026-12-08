@@ -32,6 +32,8 @@ run=${SOFTPHONE_RUN:-/run/softphone}
 
 # 1 when no display is connected.
 auto_answer_default() {
+    # The OLED bonnet is a screen with an Accept button, though not one the system can see.
+    [ "${SOFTPHONE_OLED:-0}" = 1 ] && { echo 0; return; }
     for status in "${SOFTPHONE_DRM:-/sys/class/drm}"/*/status; do
         [ -r "$status" ] && [ "$(cat "$status")" = connected ] && { echo 0; return; }
     done

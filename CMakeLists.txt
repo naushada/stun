@@ -48,7 +48,7 @@ add_subdirectory(modules/oled)
 # Install layout, used by packaging (see yocto/SPEC.md). The libraries are
 # static, so only the programs and the production configs are installed.
 include(GNUInstallDirs)
-install(TARGETS softphone-launcher wifi-helper web-bridge sip-client stun-client stun-server turn-server
+install(TARGETS softphone-launcher wifi-helper web-bridge oled-ui sip-client stun-client stun-server turn-server
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES config/sip-prod.lua config/sip-device.lua config/sip-serve.lua config/turn-prod.lua
         DESTINATION ${CMAKE_INSTALL_DATADIR}/stun/config)

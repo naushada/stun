@@ -1,0 +1,36 @@
+#!/bin/sh
+# Start oled-ui, the OLED bonnet screen, from softphone-oled.service.
+#
+# It only runs when SOFTPHONE_OLED=1 in /etc/softphone/softphone.env: a device without the
+# bonnet exits here at once, quietly. It is a client of the web page's server (web-bridge),
+# so SOFTPHONE_ACTION=web must be set; it retries by itself until the bridge is up.
+# With the bonnet, an incoming call rings the screen and is not answered by itself
+# (softphone-run: SOFTPHONE_OLED=1 makes SOFTPHONE_AUTOANSWER default to 0).
+#
+# Settings (all optional): SOFTPHONE_WEB_PORT (8080, shared with the page), OLED_I2C_DEVICE
+# (/dev/i2c-1), OLED_I2C_ADDRESS (0x3c), OLED_FLIP=1 (upside down), OLED_GPIO_CHIP
+# (/dev/gpiochip0), OLED_GPIO_LINES (Up,Down,Select,A,B: 17,22,4,5,6).
+#
+# The paths can be moved for a test (scripts/test-softphone-run.sh).
+bin=${SOFTPHONE_BIN:-/usr/bin}
+state=${SOFTPHONE_STATE:-/var/lib/softphone}
+
+if [ "${SOFTPHONE_OLED:-0}" != 1 ]; then
+    echo "the OLED screen is not turned on (SOFTPHONE_OLED=1 in softphone.env)"
+    exit 0
+fi
+if [ "${SOFTPHONE_ACTION:-web}" != web ]; then
+    echo "the OLED screen needs SOFTPHONE_ACTION=web"
+    exit 0
+fi
+
+set -- -p "${SOFTPHONE_WEB_PORT:-8080}" -i "${OLED_I2C_DEVICE:-/dev/i2c-1}" -a "${OLED_I2C_ADDRESS:-0x3c}" \
+    -c "${OLED_GPIO_CHIP:-/dev/gpiochip0}" -g "${OLED_GPIO_LINES:-17,22,4,5,6}"
+[ "${OLED_FLIP:-0}" = 1 ] && set -- "$@" -F
+
+# A page on another address has a token (softphone-run); the bridge wants it from this program too.
+if [ -s "$state/web-token" ]; then
+    WEB_BRIDGE_TOKEN=$(cat "$state/web-token")
+    export WEB_BRIDGE_TOKEN
+fi
+exec "$bin/oled-ui" "$@"
