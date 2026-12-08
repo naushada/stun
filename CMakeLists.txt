@@ -43,6 +43,7 @@ add_subdirectory(modules/sip/control)
 add_subdirectory(softphone/launcher)
 add_subdirectory(modules/wifi)
 add_subdirectory(modules/web)
+add_subdirectory(modules/oled)
 
 # Install layout, used by packaging (see yocto/SPEC.md). The libraries are
 # static, so only the programs and the production configs are installed.

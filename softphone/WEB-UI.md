@@ -134,7 +134,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    - **9a. The image** (**set in the distro conf, not built or tried**). Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
      `config.txt`, the `i2c-dev` module, `i2c-tools` for debugging). *Done when:* on the
      Pi with the bonnet, `i2cdetect -y 1` shows the screen. Needs the Pi and the bonnet.
-   - **9b. The program** (`modules/oled`, C++, `oled-ui`). Draws with a built-in font,
+   - **9b. The program** (**built and tested in the container; not run on the bonnet**; `modules/oled`, C++, `oled-ui`). Draws with a built-in font,
      no graphics library, and reads the buttons through the kernel's GPIO character
      device (`/dev/gpiochip0`, libgpiod or the ioctl directly). It uses the same local
      interface as the page: the events from `GET /events` and the commands to
