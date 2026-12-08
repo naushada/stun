@@ -65,7 +65,7 @@ against the pinned layers (poky, meta-openembedded, meta-raspberrypi).
 | `iw`, `rfkill` | Wi-Fi diagnostics | next image |
 | `wireless-regdb-static` | regulatory database, so `country=IN` takes effect | next image |
 | `usbutils` | `lsusb`: the headset and later USB parts | next image |
-| `i2c-tools`, `libgpiod-tools` | bring-up of an encoder, GPS and I2C parts | next image |
+| `i2c-tools`, `libgpiod-tools` | bring-up of an encoder, GPS and I2C parts. `ENABLE_I2C = "1"` (distro conf) turns on the I2C bus 1 for the OLED bonnet | next image |
 | `strace`, `ethtool`, `htop`, `less` | debugging on the device | next image |
 | `openssh-sftp-server` | `scp` and `sftp` to the device | next image |
 | `tzdata` | time zones | next image |

@@ -212,6 +212,18 @@ To see the page from the Mac when it listens on `127.0.0.1`:
 ssh -L 8080:localhost:8080 root@PI     # then open http://localhost:8080/
 ```
 
+**OLED bonnet (I2C).** An image built after 2026-12-08 turns on I2C bus 1. With the bonnet on
+the header, on the Pi:
+
+```sh
+ls /dev/i2c-1                 # the bus exists
+i2cdetect -y 1                # a device at 3c (the screen) is shown as 3c
+gpiodetect                    # gpiochip0 for the buttons
+```
+
+No `/dev/i2c-1`: check `grep i2c /boot/config.txt` (it must say `dtparam=i2c_arm=on`) and
+`lsmod | grep i2c`. The bonnet is not used by the softphone yet (task 9b).
+
 An image built before the web bridge was added has no `/usr/bin/web-bridge`:
 rebuild (section 1) and reflash.
 

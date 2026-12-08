@@ -131,7 +131,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    GPIO inputs, and the bonnet has a reset pin. Take the pin numbers from Adafruit's guide
    for product 3531 and write them down in this file before coding. Three parts, each
    finished before the next:
-   - **9a. The image.** Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
+   - **9a. The image** (**set in the distro conf, not built or tried**). Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
      `config.txt`, the `i2c-dev` module, `i2c-tools` for debugging). *Done when:* on the
      Pi with the bonnet, `i2cdetect -y 1` shows the screen. Needs the Pi and the bonnet.
    - **9b. The program** (`modules/oled`, C++, `oled-ui`). Draws with a built-in font,
