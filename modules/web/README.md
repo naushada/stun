@@ -27,7 +27,7 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
 |---|---|
 | `GET /` | the page |
 | `GET /events` | server-sent events: `data: <line>` for each line the client writes. A browser that connects late first gets the last status line |
-| `POST /command` | one line to the client: `CALL <sip-uri>`, `HANGUP` or `ACCOUNT <user> <password>`. Needs the header `X-Softphone: 1` |
+| `POST /command` | one line to the client: `CALL <sip-uri>`, `HANGUP`, `ANSWER`, `DECLINE` or `ACCOUNT <user> <password>`. Needs the header `X-Softphone: 1` |
 | `POST /enrol` | the activation code, as the body (with `-E`): `204` taken, `400` not a code, `409` no code is asked for now |
 | `POST /wifi` | an answer of the Wi-Fi screen (with `-w`): `choose <key>`, `password <text>`, `cancel` or `interrupt`; `204`, or `400` for anything else |
 | `GET /peers` | the peer list (`sip:... name` per line): from the server with `-S`, else the file given with `-P`. With `-S` the header `X-Peers-Status` is `ok`, `no-login`, `refused`, `unreachable` or `bad`, and the body is the last good list |
@@ -44,7 +44,7 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
   local name (against DNS rebinding), an `Origin` must be this site, and
   `/command` needs the custom header, which makes a browser ask first.
 - Commands are one line, at most 512 bytes, no control byte, and only `CALL`,
-  `HANGUP` and `ACCOUNT`. `QUIT` and `ENROL` are not accepted yet. Arguments are
+  `HANGUP`, `ACCOUNT`, and `ANSWER` and `DECLINE` (no argument). `QUIT` and `ENROL` are not accepted yet. Arguments are
   never logged.
 - `DEVICE` lines (they carry a login) are **not** forwarded to the browser.
 - The page writes everything it receives with `textContent`, never as HTML, and
@@ -123,3 +123,14 @@ of `WifiFlow.java`.
 `test/web_bridge_test.py` (CTest `web-bridge`), with a stand-in client script:
 routes, commands, the refusals above, token, the late browser, the client ending,
 and a client that ignores `SIGTERM`.
+
+## Incoming calls
+
+When the client reports `INCOMING <sip-uri> [name]`, the page shows the caller (the name if
+there is one, else the address, as text only) with **Accept** and **Decline**. **Enter**
+accepts and **Escape** declines; an Enter within a second of the ring is ignored, so a key
+already on its way does not take a call. After Accept the page shows **In a call** and
+**Disconnect**. A call that nobody answers, or that the caller cancels, ends with
+`ENDED ...` and the page goes back to **Ready**. A browser that connects while the phone rings
+is told who is calling. The client answers by itself when `auto_answer = true` is set in its
+Lua config (a device with no screen).

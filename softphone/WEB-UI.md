@@ -106,7 +106,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
      *Done when:* tests with a fake caller show `INCOMING`, then `ANSWER` gives a
      call with media, `DECLINE` gives `486`, a timeout gives `ENDED`, and
      `auto_answer` needs no command. The existing control-mode tests still pass.
-   - **8b. The bridge and the page.** `ANSWER` and `DECLINE` become allowed commands
+   - **8b. The bridge and the page** (**built and tested**; the page itself only by reading its code and the bridge tests, not yet in a browser). `ANSWER` and `DECLINE` become allowed commands
      from the browser. `INCOMING` is forwarded to the page and kept for a browser
      that connects late. The page shows who is calling, with **Accept** and
      **Decline** (Enter and Escape on the keyboard), then **Disconnect** during the

@@ -6,7 +6,7 @@
 //
 //   GET  /          the page (web-dir/index.html)
 //   GET  /events    server-sent events: one "data:" line per line the client writes
-//   POST /command   one command line for the client (CALL, HANGUP or ACCOUNT)
+//   POST /command   one command line for the client (CALL, HANGUP, ANSWER, DECLINE or ACCOUNT)
 //   POST /enrol     the activation code (with -E); the bridge does the rest
 //   POST /wifi      an answer of the Wi-Fi screen (with -w)
 //   GET  /peers     the peers file, if one was given
@@ -107,7 +107,7 @@ bool loopback(const std::string& a) { return a == "127.0.0.1" || a == "::1" || a
 
 // Words from the client that make the browser's view of "where are we".
 bool is_state(const std::string& line) {
-    for (const char* w : {"NEED_ACCOUNT", "REGISTERED", "REGISTER_FAILED", "NEED_CODE", "ENROLLING", "RINGING", "CONNECTED", "ENDED", "ERROR"})
+    for (const char* w : {"NEED_ACCOUNT", "REGISTERED", "REGISTER_FAILED", "NEED_CODE", "ENROLLING", "RINGING", "INCOMING", "CONNECTED", "ENDED", "ERROR"})
         if (line.compare(0, std::strlen(w), w) == 0) return true;
     return false;
 }
@@ -675,7 +675,7 @@ bool command_ok(const std::string& line) {
     for (unsigned char c : line)
         if (c < 0x20 || c == 0x7f) return false;  // one line only: no newline, no control byte
     const std::string word = line.substr(0, line.find(' '));
-    return word == "HANGUP" || (word == "CALL" && line.size() > 5) || (word == "ACCOUNT" && line.size() > 8);
+    return word == "HANGUP" || line == "ANSWER" || line == "DECLINE" || (word == "CALL" && line.size() > 5) || (word == "ACCOUNT" && line.size() > 8);
 }
 
 void handle_command(evhttp_request* req) {

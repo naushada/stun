@@ -58,6 +58,8 @@
   <ul id="peers"></ul>
   <div id="hint">Up / Down to choose, Enter to call or hang up</div>
   <div id="peernote"></div>
+  <div id="caller" style="display:none"></div>
+  <div class="row" id="answerbuttons" style="display:none"><button id="accept" style="background:#2e7d32">Accept</button><button id="decline" style="background:#b3261e">Decline</button></div>
   <div class="row" id="buttons"><button id="call" disabled>Call</button><button id="hang" disabled>Disconnect</button></div>
 </main>
 <script>
@@ -76,9 +78,12 @@ function setState(s, text) {
   $("codeform").style.display = !up && s === "needcode" ? "block" : "none";
   // Without a list to choose from (Wi-Fi, login or code asked for) the hint, the list note and the
   // call buttons are not shown: they would only be noise.
-  const plain = up || s === "needaccount" || s === "needcode";
+  const ring = !up && s === "incoming";  // somebody is calling: only Accept and Decline
+  const plain = up || s === "needaccount" || s === "needcode" || ring;
   $("peers").style.display = plain ? "none" : "block";
   for (const id of ["hint", "peernote", "buttons"]) $(id).style.display = plain ? "none" : "";
+  $("caller").style.display = $("answerbuttons").style.display = ring ? "" : "none";
+  if (!ring) $("caller").textContent = "";
   const idle = s === "ready";
   $("call").disabled = !(idle && peers.length);
   $("hang").disabled = !(s === "calling" || s === "ringing" || s === "connected");
@@ -132,6 +137,15 @@ function onLine(line) {
   else if (word === "NEED_CODE") setState("needcode", rest || "Activation needed");
   else if (word === "ENROLLING") { if (state === "needcode" || state === "connecting") setState("enrolling", rest || "Activating…"); }
   else if (word === "RINGING") setState("ringing", "Ringing…");
+  else if (word === "INCOMING") {
+    // "<sip-uri> [name]": shown as text, never as markup. The name, if any, comes first.
+    const sp2 = rest.indexOf(" ");
+    const uri = sp2 < 0 ? rest : rest.slice(0, sp2), name = sp2 < 0 ? "" : rest.slice(sp2 + 1);
+    lastPress = Date.now();  // an Enter that was already on its way does not accept the call
+    setState("incoming", "Incoming call");
+    $("caller").textContent = name || uri.replace(/^sip:/, "");
+    $("caller").title = uri;
+  }
   else if (word === "CONNECTED") setState("connected", "In a call");
   else if (word === "ENDED") setState("ready", "Call ended: " + rest);
   else if (word === "ERROR") $("status").textContent = "Error: " + rest;
@@ -173,10 +187,13 @@ function callOrHang() {
   lastPress = Date.now();
   if (state === "ready" && peers[selected]) { setState("calling", "Calling…"); send("CALL " + peers[selected].uri); }
   else if (["calling", "ringing", "connected"].includes(state)) send("HANGUP");
+  else if (state === "incoming") send("ANSWER");
 }
 
 $("call").onclick = callOrHang;
 $("hang").onclick = () => send("HANGUP");
+$("accept").onclick = () => send("ANSWER");
+$("decline").onclick = () => send("DECLINE");
 $("login").onsubmit = (e) => { e.preventDefault(); send("ACCOUNT " + $("user").value + " " + $("pass").value); $("pass").value = ""; };
 $("codeform").onsubmit = async (e) => {
   e.preventDefault();
@@ -190,6 +207,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowDown" && selected < peers.length - 1) { selected++; drawPeers(); e.preventDefault(); }
   else if (e.key === "ArrowUp" && selected > 0) { selected--; drawPeers(); e.preventDefault(); }
   else if (e.key === "Enter") { callOrHang(); e.preventDefault(); }
+  else if (e.key === "Escape" && state === "incoming") { send("DECLINE"); e.preventDefault(); }
 });
 
 // Events: fetch, not EventSource, so that the token can go in a header.

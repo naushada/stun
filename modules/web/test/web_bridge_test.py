@@ -130,6 +130,68 @@ c.close(); c2.close()
 p.send_signal(signal.SIGTERM)
 check(p.wait(timeout=10) == 0, "SIGTERM ends the bridge and the client cleanly")
 
+# ---- incoming calls (8b): the stand-in client rings a second after it starts
+RINGER = """#!/bin/sh
+echo REGISTERED
+sleep 1
+echo "INCOMING sip:carol@example.org Carol Smith"
+case "$MISS" in yes) sleep 1; echo "ENDED not answered";; esac
+while IFS= read -r line; do
+  [ "$line" = QUIT ] && exit 0
+  case "$line" in
+    ANSWER) echo CONNECTED;;
+    DECLINE) echo "ENDED declined";;
+    HANGUP) echo "ENDED hung up";;
+    *) echo "ECHO $line";;
+  esac
+done
+"""
+p, port = start(script=RINGER)
+c, r = events(port)
+check(next_data(r, "REGISTERED") is not None, "incoming: the client is registered")
+check(next_data(r, "INCOMING sip:carol@example.org Carol Smith") is not None, "incoming: INCOMING reaches the browser")
+c3, r3 = events(port)  # a browser that connects while it rings
+late = [next_data(r3, tries=3) for _ in range(2)]
+check("INCOMING sip:carol@example.org Carol Smith" in late and "REGISTERED" not in late, "incoming: a late browser is told who is calling")
+c3.close()
+check(req(port, "POST", "/command", "ANSWER now", POST)[0] == 400, "incoming: ANSWER takes no argument")
+check(req(port, "POST", "/command", "DECLINE x", POST)[0] == 400, "incoming: DECLINE takes no argument")
+check(req(port, "POST", "/command", "ANSWER")[0] == 403, "incoming: ANSWER needs the X-Softphone header")
+check(req(port, "POST", "/command", "ANSWER", POST)[0] == 204, "incoming: ANSWER is accepted")
+check(next_data(r, "CONNECTED") is not None, "incoming: the call is up after ANSWER")
+c4, r4 = events(port)
+late = [next_data(r4, tries=3) for _ in range(2)]
+check("CONNECTED" in late and not any(l and l.startswith("INCOMING") for l in late), "incoming: after answering, a late browser sees the call, not the ring")
+c4.close()
+check(req(port, "POST", "/command", "HANGUP", POST)[0] == 204, "incoming: HANGUP ends the call")
+check(next_data(r, "ENDED hung up") is not None, "incoming: ENDED arrives")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+p, port = start(script=RINGER)
+c, r = events(port)
+check(next_data(r, "INCOMING sip:carol@example.org Carol Smith") is not None, "decline: rings")
+check(req(port, "POST", "/command", "DECLINE", POST)[0] == 204, "decline: DECLINE is accepted")
+check(next_data(r, "ENDED declined") is not None, "decline: ENDED declined arrives")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+p, port = start(script=RINGER, env={"MISS": "yes"})
+c, r = events(port)
+check(next_data(r, "INCOMING sip:carol@example.org Carol Smith") is not None, "missed: rings")
+check(next_data(r, "ENDED not answered") is not None, "missed: ENDED not answered arrives")
+c5, r5 = events(port)
+late = [next_data(r5, tries=3) for _ in range(2)]
+check("ENDED not answered" in late and not any(l and l.startswith("INCOMING") for l in late), "missed: a late browser does not see a call that is over")
+c5.close(); c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+# the page: names come out as text, and the keys are wired
+page = open(os.path.join(WEBDIR, "index.html"), "rb").read()
+check(b'"INCOMING"' in page and b'send("ANSWER")' in page and b'send("DECLINE")' in page, "page: Accept and Decline send ANSWER and DECLINE")
+check(b'e.key === "Escape"' in page, "page: Escape declines")
+check(b"innerHTML" not in page, "page: nothing is put in as markup")
+
 # ---- token
 p, port = start(["-t", "s3cret"])
 check(req(port, "GET", "/")[0] == 200, "token: the page needs none")
