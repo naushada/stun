@@ -58,7 +58,7 @@
   <ul id="peers"></ul>
   <div id="hint">Up / Down to choose, Enter to call or hang up</div>
   <div id="peernote"></div>
-  <div class="row"><button id="call" disabled>Call</button><button id="hang" disabled>Disconnect</button></div>
+  <div class="row" id="buttons"><button id="call" disabled>Call</button><button id="hang" disabled>Disconnect</button></div>
 </main>
 <script>
 "use strict";
@@ -74,7 +74,11 @@ function setState(s, text) {
   const up = wifi && wifi.kind !== "done";  // the Wi-Fi screen hides everything else
   $("login").style.display = !up && s === "needaccount" ? "block" : "none";
   $("codeform").style.display = !up && s === "needcode" ? "block" : "none";
-  $("peers").style.display = up || s === "needaccount" || s === "needcode" ? "none" : "block";
+  // Without a list to choose from (Wi-Fi, login or code asked for) the hint, the list note and the
+  // call buttons are not shown: they would only be noise.
+  const plain = up || s === "needaccount" || s === "needcode";
+  $("peers").style.display = plain ? "none" : "block";
+  for (const id of ["hint", "peernote", "buttons"]) $(id).style.display = plain ? "none" : "";
   const idle = s === "ready";
   $("call").disabled = !(idle && peers.length);
   $("hang").disabled = !(s === "calling" || s === "ringing" || s === "connected");
@@ -86,8 +90,8 @@ function drawWifi(v) {
   wifi = v;
   const on = v.kind !== "done";
   $("wifi").style.display = on ? "block" : "none";
-  for (const id of ["login", "codeform", "peers", "hint", "peernote"]) if (on) $(id).style.display = "none";
-  if (!on) { setState(state, $("status").textContent); $("hint").style.display = ""; $("peernote").style.display = ""; return; }
+  setState(state, $("status").textContent);  // hides everything else while the Wi-Fi screen is up
+  if (!on) return;
   $("wifititle").textContent = v.title;
   const ul = $("wifilist"); ul.textContent = "";
   for (const it of v.items) {
