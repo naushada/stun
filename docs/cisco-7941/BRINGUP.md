@@ -282,6 +282,26 @@ application load; if that happens, §5.
   Back up first, then `kamailio -c -f /etc/kamailio/kamailio.cfg` before
   `systemctl restart kamailio`. `scripts/setup-kamailio-phase-a.sh` still tests
   the IP only, so it does not match the live file (open item below).
+- **`auth_db` must use the domain (2026-12-08).** `use_domain` is off by default,
+  so the password lookup ignores the `domain` column. With two rows for one user (the
+  DNS name and the IP) it could take the wrong one, and a hash made for the other
+  realm gave `401` (the Pi registered under the IP, then failed under the DNS name
+  once the IP row existed, with both rows correct). Fix in `kamailio.cfg`, next to
+  the other `auth_db` settings (back up first, check with `kamailio -c`):
+
+  ```
+  modparam("auth_db", "use_domain", 1)
+  ```
+  A login now needs a `subscriber` row for the domain it uses: a device that talks
+  to the server by IP (this Cisco) needs an IP row; a softphone using the DNS name
+  needs a DNS row; the same user needs both only if it uses both. The callee's
+  domain does not matter: the lookup that finds a registered user ignores the
+  domain (`usrloc` `use_domain` is off), so `sip:user@217.217.253.235` reaches a
+  user who registered under the DNS name. The enrolment service makes accounts
+  under the DNS name only; add an IP row by hand for an IP device
+  (`sudo kamctl add <user>@217.217.253.235 '<password>'`).
+  To find which rows a user has without printing hashes:
+  `SELECT domain, ha1='<hash computed on the device>' AS matches FROM subscriber WHERE username='<user>';`
 - A call to a user also needs an account for the **caller's** domain. The Cisco
   (`yahaya@217.217.253.235`) was already there; the Pi's account exists under both
   domains. The `ha1` stored for a domain depends on it: copy the Pi's own hash
@@ -425,12 +445,18 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
-- **The Raspberry Pi image on the SD card has no `softphone.service`.** It was
-  built before the boot-service change (`6e075ee`); only `softphone-wifi-seed.service`
-  is there. Start the client by hand (`docs/rpi-verification.md` §3, with
-  `AUDIO_DEVICE=default`; the USB headset is card 1 and the default) until the
-  image is rebuilt and flashed. Incoming calls are answered by the client itself;
-  the control commands are only `CALL`, `HANGUP`, `QUIT` and `ACCOUNT`.
+- **Pi boot service (2026-12-08).** The image first flashed had no `softphone.service`.
+  The repo now has it in **serve** mode (`config/sip-serve.lua`,
+  `softphone-run`, `softphone.env`, commit `c402778`): the Pi registers with its
+  saved login and answers calls with nothing typed. The live Pi has the same files
+  installed by hand and was tested: registered under the DNS name, a call from the
+  Cisco rang, was answered and had clear audio. A **re-flash wipes the saved login**
+  (`/var/lib/softphone/account.lua`) and a headless Pi cannot enrol itself yet, so
+  save it first and put it back after the flash:
+  `ssh root@PI 'cat /var/lib/softphone/account.lua' > ~/.sip/pi-account.lua`
+  (`chmod 600`; never in the repo), and after the boot
+  `ssh root@PI 'umask 077; mkdir -p /var/lib/softphone; cat > /var/lib/softphone/account.lua; systemctl restart softphone' < ~/.sip/pi-account.lua`.
+  The Wi-Fi password is baked at flash time (`yocto/flash-sd.sh --wifi-ssid NAME`).
 - `scripts/setup-kamailio-phase-a.sh` accepts only the server IP as the From domain of a call, and the live file only the DNS name until the change above: bring the script in line with the live config (both names) before a rebuild.
 - Control mode (`-a control`, used by the screen UI) cannot receive calls; it answers `486`. Incoming calls would need to be added there.
 - Check that the enrolment client verifies the server certificate (the
