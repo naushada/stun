@@ -152,5 +152,35 @@ class Files(unittest.TestCase):
         self.assertEqual(entries(self.read()), [("alice", "alice")])
 
 
+class Menu(unittest.TestCase):
+    URL = "http://in-media.example/cisco/users.xml"
+
+    def test_one_item_that_points_at_the_list(self):
+        root = ET.fromstring(ciscodir.menu(self.URL))
+        self.assertEqual(root.tag, "CiscoIPPhoneMenu")
+        items = [(i.findtext("Name"), i.findtext("URL")) for i in root.findall("MenuItem")]
+        self.assertEqual(items, [("Registered users", self.URL)])
+
+    def test_the_address_is_escaped_and_comes_back_unchanged(self):
+        url = "http://h.example/cisco/users.xml?a=1&b=2"
+        root = ET.fromstring(ciscodir.menu(url))
+        self.assertEqual(root.find("MenuItem").findtext("URL"), url)
+
+    def test_only_a_web_address_is_accepted(self):
+        for bad in ("", "javascript:alert(1)", "ftp://h/x", "http://", "users.xml",
+                    "http://h/x\n<y/>", "http://h/ x", None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                ciscodir.menu(bad)
+
+    def test_the_menu_file_is_written_like_the_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "directory.xml")
+            ciscodir.write_menu(dest, self.URL)
+            self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o644)
+            with open(dest, encoding="utf-8") as f:
+                self.assertEqual(ET.fromstring(f.read()).tag, "CiscoIPPhoneMenu")
+            self.assertEqual(os.listdir(d), ["directory.xml"])
+
+
 if __name__ == "__main__":
     unittest.main()

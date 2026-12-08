@@ -22,6 +22,8 @@ LIMIT = 32        # entries on one page of a Cisco directory (7900 series XML ob
 NAME_LIMIT = 32   # characters of a name; the screen shows about 24
 TITLE = "Registered users"
 PROMPT = "Select a user to call"
+# a web address the phone can fetch: no spaces, quotes or angle brackets
+WEB_ADDRESS = re.compile(r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[^\s\x00-\x1f\x7f<>\"]*)?")
 
 
 def _clean(name):
@@ -64,6 +66,29 @@ def directory(text, exclude=()):
     return "\n".join(lines) + "\n"
 
 
+def menu(url):
+    """The menu the phone's directory address returns: one item, the list at `url`.
+
+    The Directories button fetches a CiscoIPPhoneMenu and adds its items to the
+    built-in ones; selecting the item fetches the list. ValueError for an address
+    that is not a plain web address, so nothing odd is ever published."""
+    if not isinstance(url, str) or not WEB_ADDRESS.fullmatch(url):
+        raise ValueError("not a web address: %r" % (url,))
+    return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>',
+                      "<CiscoIPPhoneMenu>",
+                      "  <Title>Directory</Title>",
+                      "  <Prompt>Select</Prompt>",
+                      "  <MenuItem>",
+                      "    <Name>%s</Name>" % escape(TITLE),
+                      "    <URL>%s</URL>" % escape(url),
+                      "  </MenuItem>",
+                      "</CiscoIPPhoneMenu>"]) + "\n"
+
+
+def write_menu(path, url):
+    write(path, menu(url))
+
+
 def write(path, text):
     """Replace the file in one step, readable by the web server."""
     fd, temp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".users-")
@@ -96,7 +121,17 @@ def main():
     parser.add_argument("--out", default="/var/lib/softphone-peers/users.xml")
     parser.add_argument("--exclude", action="append", default=[], metavar="USER",
                         help="leave this user out (the phone itself); repeatable")
+    parser.add_argument("--menu-out", help="also write the menu the phone's directory "
+                        "address returns, here (needs --menu-url)")
+    parser.add_argument("--menu-url", help="where the phone fetches the list from")
     args = parser.parse_args()
+    if bool(args.menu_out) != bool(args.menu_url):
+        parser.error("--menu-out and --menu-url go together")
+    if args.menu_out:
+        try:
+            write_menu(args.menu_out, args.menu_url)
+        except ValueError as e:
+            parser.error(str(e))
     return 0 if update(args.src, args.out, set(args.exclude)) else 1
 
 

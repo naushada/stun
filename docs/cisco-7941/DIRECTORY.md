@@ -1,6 +1,6 @@
 # Directory on the Cisco phone
 
-Status: **tasks 1 to 3 done (2026-12-08):** the phone shows a hand-made list under the Directories button, an entry dials, and `server/peerlist/ciscodir.py` turns the peer list into that list. Next: task 4, serving it. Context: [BRINGUP.md](BRINGUP.md).
+Status: **tasks 1 to 3 done (2026-12-08):** the phone shows a hand-made list under the Directories button, an entry dials, and `server/peerlist/ciscodir.py` turns the peer list into that list. Task 4 (serving it, port 80 first) is under way. Context: [BRINGUP.md](BRINGUP.md).
 
 ## 1. Goal
 
@@ -99,7 +99,7 @@ Each is finished, tested and committed before the next starts.
      These come from the size of a Cisco XML object page and are **not verified on
      this phone**: task 4 should test a list longer than one page.
    - Written in one step (temporary file, then rename), mode 644, like `peers.txt`.
-4. (**not started**) **Serve it.** An endpoint next to the peer list with the access rule
+4. (**started 2026-12-08**) **Serve it.** First version: plain HTTP on port 80 from the VPS, no login, the phone's own user left out (`--exclude`). Code in the repo (`ciscodir.py --menu-out`, the Caddy `http://` block, `CISCO_ARGS` in `softphone-peers.service`); not yet installed or tried on the phone. A login or secret path comes after it works. An endpoint next to the peer list with the access rule
    task 1 found out, and no way to read anything else.
    *Done when:* the phone shows the live list, a user appears within about 20 s
    of registering and leaves as quickly, and a wrong request gets nothing.

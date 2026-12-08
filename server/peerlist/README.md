@@ -43,6 +43,7 @@ Copy this directory to the VPS and run, inside it:
 ```bash
 # 1. the script and its timer
 sudo install -D -m 755 peerlist.py /usr/local/lib/softphone-peers/peerlist.py
+sudo install -m 755 ciscodir.py /usr/local/lib/softphone-peers/ciscodir.py   # only for a Cisco phone's directory
 sudo install -m 644 softphone-peers.service softphone-peers.timer /etc/systemd/system/
 echo 'PEERS_SIP_SERVER=VPS_IP:5080' | sudo tee /etc/softphone-peers.env
 sudo systemctl daemon-reload
@@ -135,17 +136,39 @@ SOFTPHONE_SELF=sip:alice@VPS_IP:5080   # leaves yourself out
 ## Directory for a Cisco phone
 
 `ciscodir.py` turns `peers.txt` into the XML directory a Cisco 7900-series phone
-shows under its Directories button ([the phone's notes](../../docs/cisco-7941/DIRECTORY.md)):
+shows under its Directories button ([the phone's notes](../../docs/cisco-7941/DIRECTORY.md)).
+The phone's address in its config is a **menu** (one item); the item opens the
+list:
 
 ```bash
 python3 ciscodir.py --in /var/lib/softphone-peers/peers.txt \
-                    --out /var/lib/softphone-peers/users.xml --exclude yahaya
+    --out /var/lib/softphone-peers/users.xml \
+    --menu-out /var/lib/softphone-peers/directory.xml \
+    --menu-url http://yourname.duckdns.org/cisco/users.xml \
+    --exclude 1001                       # the phone's own user, left out
 ```
 
-One entry per registered user, the phone's own user left out. It publishes user
-names only, never addresses. Bad or missing input gives an empty directory (exit
-code 1 for a missing file), never an error page. Serving it, and the access rule,
-are not set up yet.
+One entry per registered user; it publishes user names only, never addresses. Bad
+or missing input gives an empty directory (exit code 1 for a missing file), never
+an error page.
+
+To keep it up to date, set the arguments in `/etc/softphone-peers.env`, and the
+refresh (every 15 s) runs it after the list, also when the list failed:
+
+```bash
+echo 'CISCO_ARGS=--exclude 1001 --menu-out /var/lib/softphone-peers/directory.xml --menu-url http://yourname.duckdns.org/cisco/users.xml' |
+  sudo tee -a /etc/softphone-peers.env
+```
+
+The `Caddyfile` serves `/cisco/directory.xml` and `/cisco/users.xml` over plain
+**HTTP on port 80** (the phone's client uses no certificate), and nothing else on
+port 80 except the redirect to HTTPS. **No login yet**: anyone who knows the
+address can read the list of user names. Check:
+
+```bash
+curl -i http://yourname.duckdns.org/cisco/users.xml    # 200 and the XML
+curl -i http://yourname.duckdns.org/cisco/other        # 308, to HTTPS
+```
 
 ## Test
 

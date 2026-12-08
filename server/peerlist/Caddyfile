@@ -41,3 +41,20 @@
 		respond 404
 	}
 }
+
+# The Cisco phone's directory, over plain HTTP: the 7941G's old web client is
+# used without a login or a certificate (docs/cisco-7941/DIRECTORY.md). Only
+# these two files are served, from the same folder as peers.txt; anything else
+# on port 80 is sent to HTTPS as before. The addresses hold no secret yet.
+http://{$PEERS_DOMAIN} {
+	@cisco path /cisco/directory.xml /cisco/users.xml
+	handle @cisco {
+		uri strip_prefix /cisco
+		root * /srv
+		header Cache-Control no-store
+		file_server
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+}

@@ -5,9 +5,16 @@ After=kamailio.service
 [Service]
 Type=oneshot
 # PEERS_SIP_SERVER=host:port
+# CISCO_ARGS (optional): arguments of ciscodir.py, for the Cisco phone's directory,
+# e.g. --exclude 1001 --menu-out /var/lib/softphone-peers/directory.xml --menu-url http://NAME/cisco/users.xml
 EnvironmentFile=/etc/softphone-peers.env
 # root: kamctl needs Kamailio's control pipe
 ExecStart=/usr/local/lib/softphone-peers/peerlist.py --server ${PEERS_SIP_SERVER}
+# The Cisco directory follows the list. ExecStopPost runs also when the list failed
+# (peerlist.py then empties peers.txt), so no stale names stay in the directory.
+# Skipped when CISCO_ARGS is not set; the dash keeps a failure here from failing the
+# refresh. "$$" is a literal "$" for the shell (systemd would expand a single one).
+ExecStopPost=-/bin/sh -c '[ -z "$$CISCO_ARGS" ] || exec /usr/local/lib/softphone-peers/ciscodir.py $$CISCO_ARGS'
 StateDirectory=softphone-peers
 StateDirectoryMode=0755
 ProtectSystem=full

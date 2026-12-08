@@ -25,7 +25,7 @@ a day.
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
 | `DIRECTORY.md` | Task: a directory of registered users on the phone (task 1 done). |
 | `directory-sample.xml`, `users-sample.xml` | The menu and the list the phone shows under Directories (hand-made, task 1). |
-| `install-config.sh` | Puts the config on the TFTP server with the real account and the Mac's address (for the directory) filled in; asks for the password. |
+| `install-config.sh` | Puts the config on the TFTP server with the real account and the directory URL filled in (second argument; default the trial server on this Mac); asks for the password. |
 | `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
 | `BRINGUP.md` | This page. |
@@ -149,7 +149,7 @@ A longer-term home for the files is a machine that is always on (the Pi).
 
 ### Serving the directory files (trial)
 
-`install-config.sh` writes this Mac's address into the config. Serve the two
+`install-config.sh` writes the directory URL into the config (default: this Mac's address, port 8080). Serve the two
 sample files with `text/xml` (Python's default for `.xml` is `application/xml`):
 
 ```bash
