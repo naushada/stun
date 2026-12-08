@@ -45,6 +45,11 @@ oled-ui [-p port] [-i i2c-device] [-a address] [-F] [-c gpiochip] [-g u,d,s,a,b]
 
 `-f` and `-k` need no hardware: they are how the tests run.
 
+**Seen on the board (photo, 2026-12-08):** the buttons are printed `#5` and `#6` and the screen is printed
+"1.3" OLED 128x64". So A is GPIO 5 and B is GPIO 6, as in the default. The joystick lines are still
+unchecked. A 1.3" panel can be an SH1106 instead of an SSD1306; this program drives an SSD1306. If the
+picture is shifted by two columns or garbled, that is the cause, and the fix is in `output.cpp`.
+
 **Pin numbers.** The defaults `-g 17,22,4,5,6` (Up, Down, Select, A, B) are from memory of Adafruit's
 example for this bonnet and are **not checked**. Select may share a pin with the screen's reset
 line on some revisions. Check Adafruit's guide for product 3531 and the board, and fix the default
