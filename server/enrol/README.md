@@ -33,7 +33,7 @@ first. Copy `server/enrol` and `server/peerlist` to the VPS, then:
 ```bash
 cd ~/enrol
 sudo install -d /usr/local/lib/softphone-enrol
-sudo install -m 755 devices.py enrol.py service.py /usr/local/lib/softphone-enrol/
+sudo install -m 755 devices.py enrol.py service.py cleanup.py /usr/local/lib/softphone-enrol/
 sudo install -m 644 softphone-enrol.service /etc/systemd/system/
 echo 'ENROL_SIP_DOMAIN=VPS_IP' | sudo tee /etc/softphone-enrol.env
 sudo systemctl daemon-reload
@@ -70,6 +70,42 @@ address, every caller shares one limit: do not leave it running like that.
 
 To close enrolment: `sudo systemctl disable --now softphone-enrol` (the web
 server then answers `502`, and the peer list keeps working).
+
+## Clean up: remove all accounts and devices
+
+For a fresh start while testing. `cleanup.py` removes **every Kamailio account of one
+domain**, including accounts made by hand such as `alice` and `bob`, their registrations,
+and all device records. It never touches another domain.
+
+```bash
+export ENROL_SIP_DOMAIN=VPS_IP
+sudo -E /usr/local/lib/softphone-enrol/cleanup.py                 # a dry run: only shows the list
+sudo -E /usr/local/lib/softphone-enrol/cleanup.py --delete        # you type the domain to confirm
+sudo -E /usr/local/lib/softphone-enrol/cleanup.py --delete --yes  # no question (a script)
+```
+
+| Option | Meaning |
+|---|---|
+| `--keep USER` | keep this account, and the device with this serial. Repeat it, or use commas: `--keep alice,bob` |
+| `--keep-devices` | keep the device records, as revoked: `devices.py reopen <serial>` then gives a new code |
+| `--users-file FILE` | remove the user names in FILE (one per line) instead of asking Kamailio |
+| `--backup-dir DIR` | where the backup goes (default `/var/lib/softphone-enrol/backups`) |
+| `--file FILE` | the device records (default `/var/lib/softphone-enrol/devices.lua`) |
+
+- **It does nothing without `--delete`**, and then asks you to type the domain. Without a
+  terminal, or with a wrong answer, it stops and changes nothing.
+- **Before removing anything** it saves a copy of the device records and the list of accounts
+  in `backups/cleanup-<time>/` (owner only). Passwords are not saved: a removed account is
+  made again with `kamctl add`, or by enrolling the device again.
+- It lists the accounts with `kamctl db show subscriber`. If it cannot read that output
+  (it says so and stops before removing anything), write the user names in a file and use
+  `--users-file`. **Always read the dry run first.** That output was only tried with
+  stand-in tables in the tests, not against a real Kamailio.
+- If `kamctl` fails for an account, that account's device record is kept and the tool
+  exits with an error; run it again.
+- After it, a device that was enrolled has no account and a dead code. Add it again
+  (`devices.py add <serial> "<name>"`) and enter the new code on its page. The peer list
+  refreshes by itself; to refresh it at once: `sudo systemctl start softphone-peers.service`.
 
 ## The service
 
