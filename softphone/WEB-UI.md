@@ -1,7 +1,9 @@
 # The softphone screen as a web page
 
-Status: **open. The spike is done** ([`modules/web`](../modules/web/README.md),
-committed `ead1703`); everything below beyond "the spike" is not started.
+Status: **built and tested in the container; being tried on a Pi.** The spike, tasks 2 to 5,
+8 and 9 (b and c) are written and pass their tests. What is left is what needs the Pi (a
+rebuilt image with the page as the default, a call from the Cisco phone, the OLED bonnet),
+task 6 (open decision) and task 7 (waits for the Pi to confirm 1 to 5 and 8).
 
 ## Goal
 
@@ -47,7 +49,9 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
 
 0. The spike: **built** (`modules/web`), tested in the container only.
 
-1. (**not started**) **Try the spike for real.** Run `web-bridge` against the Pi from the Mac,
+1. (**partly done**: on a Pi, Wi-Fi, activation, the peer list, a call and its sound worked;
+   not yet on the new image: incoming calls, boot with nobody logged in, Wi-Fi after a reboot)
+   **Try the spike for real.** Run `web-bridge` against the Pi from the Mac,
    open the page, register, call `alice`, hang up. Fix what looks or acts wrong.
    *Done when:* a call is made and ended from the browser with sound both ways,
    and what was seen is written in `modules/web/README.md`.
@@ -83,7 +87,8 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    Remove the JavaFX parts, `softphone/try`, the relay and the native Mac bundle,
    or keep what is still useful. Update [remote-ui](../docs/remote-ui.md).
 
-8. (**not started**) **Incoming calls in control mode.** Today the client in control
+8. (**built and tested in the container; the call from the Cisco phone on a Pi is not tried**)
+   **Incoming calls in control mode.** Today the client in control
    mode refuses an incoming call with `486 Busy Here` (SPEC.md section 4), so a
    device in `web` mode cannot be called, and `serve` (which auto-answers) takes no
    commands. This task lets one client do both, and is what makes `web` fit to be
