@@ -130,6 +130,10 @@ print goes to stderr.
   change the waits.
 - A second `CALL` during a call gets `ERROR already in a call`.
 - Incoming calls are refused with `486 Busy Here`.
+- A call that has had no audio packet from the peer for 30 s is ended: the client
+  sends `BYE` and reports `ENDED no audio from peer`. This covers a hang-up
+  (`BYE`) that never arrived. Set `media_timeout_ms` in the Lua config to change
+  the time; `0` turns it off.
 - With `account_file` set in the config, a saved login replaces the configured
   user and password at startup. Without any login it sends `NEED_ACCOUNT`.
 - `ACCOUNT` answers with `REGISTERED` and saves the login, or with

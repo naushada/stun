@@ -31,6 +31,10 @@ struct Config {
     // maximum. 401/403/407 wait the maximum at once.
     int register_retry_ms = 5000;
     int register_retry_max_ms = 300000;
+    // Control mode: a call that has had no audio from the peer for this long is
+    // ended (BYE, then ENDED "no audio from peer"). It covers a hang-up (BYE) that
+    // never arrived. 0 = never.
+    std::chrono::milliseconds media_timeout{30000};
     // Control mode: where ACCOUNT saves the login. A saved one replaces
     // username/password and the user in from/registrar. Empty = no ACCOUNT.
     std::string account_file;

@@ -72,6 +72,8 @@ struct ControlSession {
     std::string offer;
     std::string end_reason;  // reported when an Ending call is over
     Clock::time_point end_deadline;
+    std::size_t rx_seen = 0;          // packets received when the peer was last heard
+    Clock::time_point rx_changed;     // and when
     bool ringing = false;
     bool registered = false;
     bool has_account = true;  // false: nothing to register with yet
@@ -406,13 +408,33 @@ struct ControlSession {
         media->set_remote(remote_addr, remote_port);
         media->start();
         call = Call::Connected;
+        rx_seen = 0;
+        rx_changed = Clock::now();
         SIP_LOG_NOTICE("sip", "media negotiated: remote %s:%d", remote_addr.c_str(),
                        remote_port);
         emit(ctl::EventType::Connected);
     }
 
+    // A call whose peer has gone quiet: its hang-up may never have arrived.
+    // Audio counts (any packet); the time restarts at every packet.
+    void check_media() {
+        const auto limit = impl->config.media_timeout;
+        if (call != Call::Connected || !media || limit.count() <= 0) return;
+        const auto now = Clock::now();
+        const std::size_t received = media->packets_received();
+        if (received != rx_seen) {
+            rx_seen = received;
+            rx_changed = now;
+        } else if (now - rx_changed >= limit) {
+            SIP_LOG_WARNING("sip", "no audio from the peer for %lld ms: ending the call",
+                            static_cast<long long>(limit.count()));
+            send_bye("no audio from peer");
+        }
+    }
+
     // Deadlines, looked at between events.
     bool done() {
+        check_media();
         if (call == Call::Ending && Clock::now() >= end_deadline) {
             SIP_LOG_WARNING("sip", "no reply to hang-up: giving up");
             finish_call(end_reason);

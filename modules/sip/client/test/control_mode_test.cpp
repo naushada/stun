@@ -251,6 +251,37 @@ private:
     std::string registered_from_;
     sockaddr_in client_{};
     std::thread thread_;
+
+public:
+    // Audio from the peer: `count` RTP packets (u-law silence) to the client's media port,
+    // which is the one in the INVITE's SDP.
+    void send_rtp(int count) {
+        int port = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto m = invite_.find("m=audio ");
+            if (m != std::string::npos) port = std::atoi(invite_.c_str() + m + 8);
+        }
+        if (port <= 0) return;
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(static_cast<uint16_t>(port));
+        ::inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+        for (int i = 0; i < count; ++i) {
+            unsigned char packet[12 + 160] = {0x80, 0x00};
+            packet[2] = static_cast<unsigned char>(rtp_seq_ >> 8);
+            packet[3] = static_cast<unsigned char>(rtp_seq_);
+            const uint32_t ts = rtp_seq_ * 160u;
+            for (int b = 0; b < 4; ++b) packet[4 + b] = static_cast<unsigned char>(ts >> (24 - 8 * b));
+            packet[8] = 0x12; packet[9] = 0x34; packet[10] = 0x56; packet[11] = 0x78;  // an SSRC
+            for (int b = 12; b < 172; ++b) packet[b] = 0xff;  // u-law silence
+            ++rtp_seq_;
+            rtp_.send_to(reinterpret_cast<sockaddr*>(&to), sizeof(to), packet, sizeof(packet));
+        }
+    }
+
+private:
+    uint16_t rtp_seq_ = 1;
 };
 
 // The client in control mode on its own thread, driven through pipes.
@@ -259,7 +290,8 @@ public:
     Client(const Peer& peer, const std::string& password = "",
            std::chrono::milliseconds retry = 5s,
            std::chrono::milliseconds retry_max = 300s,
-           const std::string& account_file = "") {
+           const std::string& account_file = "",
+           std::chrono::milliseconds media_timeout = 30s) {
         framework::UdpSocket probe(AF_INET);
         probe.bind(0);
         const uint16_t port = bound_port(probe);
@@ -273,6 +305,7 @@ public:
         config.audio_device = "null";
         config.register_retry_ms = static_cast<int>(retry.count());
         config.register_retry_max_ms = static_cast<int>(retry_max.count());
+        config.media_timeout = media_timeout;
         config.account_file = account_file;
         if (!account_file.empty()) config.from = "sip:127.0.0.1";  // no user yet
         if (!account_file.empty()) config.registrar = "sip:127.0.0.1:" + peer.uri("x").substr(peer.uri("x").rfind(':') + 1);
@@ -476,6 +509,42 @@ void test_peer_hangs_up() {
     CHECK(peer.wait_seen("SIP/2.0 200"));
     client.send("HANGUP");
     CHECK_EQ(client.event(), "ERROR no call");
+}
+
+// A hang-up that never arrives: the peer is silent, so the call is ended after the timeout.
+void test_no_audio_ends_the_call() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 600ms);
+    connect(client, peer);
+    CHECK_EQ(client.event(150ms), "(none)");           // not at once
+    CHECK_EQ(client.event(3s), "ENDED no audio from peer");
+    CHECK(peer.wait_seen("BYE "));                     // the peer is told
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ERROR no call");
+    client.send("CALL " + peer.uri("bob"));            // and the line is free again
+    CHECK_EQ(client.event(), "RINGING");
+}
+
+// Audio keeps the call up, for longer than the timeout, and silence afterwards ends it.
+void test_audio_keeps_the_call_up() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 600ms);
+    connect(client, peer);
+    for (int i = 0; i < 12; ++i) {                     // 1.2 s of packets, twice the timeout
+        peer.send_rtp(5);
+        CHECK_EQ(client.event(100ms), "(none)");
+    }
+    CHECK(peer.seen("BYE") == 0);
+    CHECK_EQ(client.event(3s), "ENDED no audio from peer");
+}
+
+void test_media_timeout_off() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 0ms);
+    connect(client, peer);
+    CHECK_EQ(client.event(1500ms), "(none)");           // 0 = never
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
 }
 
 void test_call_refused() {
@@ -775,6 +844,9 @@ int main() {
     test_cancel_while_ringing();
     test_cancel_silent_peer();
     test_peer_hangs_up();
+    test_no_audio_ends_the_call();
+    test_audio_keeps_the_call_up();
+    test_media_timeout_off();
     test_call_refused();
     test_challenged_call();
     test_first_account();
