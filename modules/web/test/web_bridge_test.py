@@ -256,6 +256,156 @@ code, text = peers(port, "unreachable")
 check(code == 200 and text == "", "a server that never answered: status unreachable, empty list")
 p.send_signal(signal.SIGTERM); p.wait(timeout=10)
 
+# ---- enrolment: the page gives the code, the bridge does the rest
+import json
+
+
+class EnrolServer:
+    """POST /enrol and /confirm, and GET /device/peers.txt, like server/enrol and the Caddy in front of it."""
+
+    def __init__(self):
+        self.enrol_status, self.confirm_status, self.posts, self.gets = 200, 200, [], []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def reply(self, status, body=b"", extra=None):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.posts.append((self.path, self.headers.get("Content-Type"), body))
+                if self.path == "/enrol":
+                    if outer.enrol_status != 200:
+                        return self.reply(outer.enrol_status, b"", {"Retry-After": "7"})
+                    return self.reply(200, json.dumps({
+                        "name": "Kitchen", "sip_username": SERIAL, "sip_password": "sippassword1",
+                        "list_user": SERIAL, "list_password": "listpassword1"}).encode())
+                if self.path == "/confirm":
+                    return self.reply(outer.confirm_status)
+                self.reply(404)
+
+            def do_GET(self):
+                outer.gets.append((self.path, self.headers.get("Authorization")))
+                self.reply(200, LIST.encode())
+
+            def log_message(self, *a):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+FAKE_CLIENT = """#!/bin/sh
+echo NEED_ACCOUNT
+while IFS= read -r line; do
+  echo "$line" >> "$LOG"
+  case "$line" in
+    ENROL*) echo REGISTERED; echo "DEVICE listpassword1 sippassword1 Kitchen" ;;
+    CONFIRMED) echo "DEVICE listpassword1 - Kitchen" ;;
+    QUIT) exit 0 ;;
+  esac
+done
+"""
+
+
+def command(port, text):
+    return req(port, "POST", "/enrol", text, POST)[0]
+
+
+def wait_for(path, text, tries=100):
+    for _ in range(tries):
+        try:
+            if text in open(path).read():
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+es = EnrolServer()
+log = os.path.join(tempfile.mkdtemp(), "client.log")
+p, port = start(["-E", es.url, "-n", SERIAL, "-r", "1"], script=FAKE_CLIENT, env={"LOG": log}, peers_file=False)
+c, r = events(port)
+check(next_data(r, "NEED_CODE") == "NEED_CODE", "enrolment: the page is told to ask for a code (not for a login)")
+check(command(port, "nonsense") == 400, "enrolment: a code of the wrong form is refused")
+check(command(port, "kmwfzrtqbn\nQUIT") == 400, "enrolment: a newline in the code is refused")
+check(req(port, "POST", "/enrol", "kmwfzrtqbn")[0] == 403, "enrolment: no X-Softphone header: refused")
+check(command(port, "kmwfzrtqbn") == 204, "enrolment: a good code is accepted")
+check(next_data(r, "ENROLLING") == "ENROLLING", "enrolment: the page is told it is working")
+check(wait_for(log, "CONFIRMED"), "enrolment: the client is told CONFIRMED at the end")
+text = open(log).read()
+check(f"ENROL {SERIAL} sippassword1 listpassword1 Kitchen" in text, "enrolment: the client got ENROL with the logins")
+check(es.posts[0] == ("/enrol", "application/json", {"serial": SERIAL, "code": "kmwfzrtqbn"}), "enrolment: /enrol got the serial and the code as JSON")
+check(es.posts[1] == ("/confirm", "application/json", {"serial": SERIAL, "sip_password": "sippassword1"}), "enrolment: /confirm got the SIP password")
+check(command(port, "kmwfzrtqbn") == 409, "enrolment: a code when none is asked for: 409")
+check(req(port, "POST", "/command", "ENROL a b c d", POST)[0] == 400, "enrolment: the browser still cannot send ENROL")
+code, text = peers(port, "ok", "alice")
+want = "Basic " + base64.b64encode(f"{SERIAL}:listpassword1".encode()).decode()
+check(code == 200 and es.gets and es.gets[-1] == ("/device/peers.txt", want), "enrolment: the list comes from the same server with the new list login")
+seen = []
+c.sock.settimeout(1.5)
+try:
+    for _ in range(20):
+        t = next_data(r, tries=1)
+        if t:
+            seen.append(t)
+except (TimeoutError, OSError):
+    pass
+check(any(l == "REGISTERED" for l in seen) and all(
+    "sippassword1" not in l and "listpassword1" not in l and "kmwfzrtqbn" not in l for l in seen),
+    "enrolment: the browser sees REGISTERED, and no code or password")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+# a refused code: the page asks again at once
+es.enrol_status = 403
+log = os.path.join(tempfile.mkdtemp(), "client.log")
+p, port = start(["-E", es.url, "-n", SERIAL, "-r", "1"], script=FAKE_CLIENT, env={"LOG": log}, peers_file=False)
+c, r = events(port)
+next_data(r, "NEED_CODE")
+command(port, "kmwfzrtqbn")
+check(next_data(r, "NEED_CODE Code not accepted") is not None, "enrolment: a refused code: the page asks again, with the reason")
+check(not os.path.exists(log), "enrolment: nothing was sent to the client")
+# too many tries: the server says wait
+es.enrol_status = 429
+check(command(port, "kmwfzrtqbn") == 204, "enrolment: the code can be given again")
+check(next_data(r, "ENROLLING The server asks to wait") is not None, "enrolment: 429: the page says the server asks to wait")
+c.close()
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
+# the server cannot be reached: the page says it is trying again
+es.stop()
+p, port = start(["-E", es.url, "-n", SERIAL, "-r", "1"], script=FAKE_CLIENT, env={"LOG": log}, peers_file=False)
+c, r = events(port)
+next_data(r, "NEED_CODE")
+command(port, "kmwfzrtqbn")
+got = next_data(r, "ENROLLING Trying again: cannot reach the server")
+check(got is not None, "enrolment: no server: the page says it is trying again")
+c.close()
+p.send_signal(signal.SIGTERM)
+check(p.wait(timeout=10) == 0, "enrolment: the bridge stops while a retry is waiting")
+
+# settings that are refused
+q = subprocess.run([BRIDGE, "-p", "0", "-E", "http://example.org", "-n", SERIAL, "--", "/bin/true"], capture_output=True, text=True, timeout=10)
+check(q.returncode == 2, "enrolment: plain http to another machine is refused")
+q = subprocess.run([BRIDGE, "-p", "0", "-E", "https://example.org", "-n", "zz", "--", "/bin/true"], capture_output=True, text=True, timeout=10)
+check(q.returncode == 2, "enrolment: a serial that is not hex is refused")
+p, port = start()
+check(command(port, "kmwfzrtqbn") == 404, "no -E: /enrol is not there")
+p.send_signal(signal.SIGTERM); p.wait(timeout=10)
+
 # ---- the client ends: the bridge ends too
 p, port = start(script="#!/bin/sh\necho REGISTERED\nsleep 1\nexit 3\n")
 check(p.wait(timeout=10) != 0, "the bridge ends with the client (and says it failed)")

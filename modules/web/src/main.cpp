@@ -2,11 +2,12 @@
 // See modules/web/README.md. The browser talks HTTP; the SIP client talks the
 // line protocol of softphone/SPEC.md section 4 over its stdin and stdout.
 //
-//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...
+//   web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...
 //
 //   GET  /          the page (web-dir/index.html)
 //   GET  /events    server-sent events: one "data:" line per line the client writes
 //   POST /command   one command line for the client (CALL, HANGUP or ACCOUNT)
+//   POST /enrol     the activation code (with -E); the bridge does the rest
 //   GET  /peers     the peers file, if one was given
 //
 // Not forwarded to the browser: DEVICE lines (they carry a login).
@@ -26,17 +27,21 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "enrol.h"
 
 namespace {
 
@@ -54,6 +59,7 @@ struct Config {
     std::string web_dir = "/usr/share/stun/web";
     std::string peers_file;
     std::string server;       // URL of the peer list on the server; empty = use peers_file
+    std::string enrol;        // URL of the enrolment server (https://name); empty = no enrolment
     std::string serial;       // the device's user name on the server
     int refresh = 30;         // seconds between two fetches
     std::vector<std::string> client;
@@ -75,6 +81,9 @@ struct Bridge {
     std::string peers_text;                  // the last good list
     std::string peers_status = "no-login";   // ok, no-login, refused, unreachable, bad
     bool fetching = false;
+    // enrolment
+    web::EnrolFlow flow;
+    std::string enrol_view;                  // the last NEED_CODE/ENROLLING line sent to browsers
 };
 
 Bridge g;
@@ -85,7 +94,7 @@ bool loopback(const std::string& a) { return a == "127.0.0.1" || a == "::1" || a
 
 // Words from the client that make the browser's view of "where are we".
 bool is_state(const std::string& line) {
-    for (const char* w : {"NEED_ACCOUNT", "REGISTERED", "REGISTER_FAILED", "RINGING", "CONNECTED", "ENDED", "ERROR"})
+    for (const char* w : {"NEED_ACCOUNT", "REGISTERED", "REGISTER_FAILED", "NEED_CODE", "ENROLLING", "RINGING", "CONNECTED", "ENDED", "ERROR"})
         if (line.compare(0, std::strlen(w), w) == 0) return true;
     return false;
 }
@@ -102,15 +111,139 @@ void broadcast(const std::string& line) {
     for (evhttp_request* w : g.watchers) send_chunk(w, frame);
 }
 
-// ---- the peer list from the server ------------------------------------------------
-// One curl child process per fetch. The login goes to curl's standard input
-// (-K -), never on its command line, where "ps" would show it.
+// ---- curl: the server side ----------------------------------------------------------
+// One curl child process per request. The request (URL, login, body) goes to curl's
+// standard input (-K -), never on its command line, where "ps" would show it.
 
-struct Fetch {
+struct CurlOut {
+    bool ok = false;           // curl ran and an HTTP answer came back
+    int status = 0;
+    std::string retry_after;
+    std::string body;
+    bool too_big = false;
+};
+
+using CurlDone = std::function<void(const CurlOut&)>;
+
+struct Curl {
     pid_t pid = -1;
     bufferevent* out = nullptr;
     std::string data;
+    CurlDone done;
 };
+
+// A value inside curl's config file: no quote, backslash or control byte.
+bool config_safe(const std::string& v) {
+    for (unsigned char c : v)
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') return false;
+    return true;
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// What curl wrote with -D -: the header block(s), a blank line, the body.
+CurlOut parse_curl(const std::string& data, int exit_status) {
+    CurlOut r;
+    if (data.size() > kMaxPage + 4096) {
+        r.too_big = true;
+        return r;
+    }
+    if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) return r;
+    std::size_t pos = 0;
+    for (;;) {
+        if (data.compare(pos, 5, "HTTP/") != 0) return r;
+        const std::size_t end = data.find("\r\n\r\n", pos);
+        if (end == std::string::npos) return r;
+        const std::string block = data.substr(pos, end - pos);
+        const std::size_t sp = block.find(' ');
+        const int status = sp == std::string::npos ? 0 : std::atoi(block.c_str() + sp + 1);
+        pos = end + 4;
+        if (status >= 100 && status < 200) continue;  // "100 Continue": the real answer follows
+        r.status = status;
+        std::istringstream lines(block);
+        std::string line;
+        while (std::getline(lines, line)) {
+            while (!line.empty() && line.back() == '\r') line.pop_back();
+            if (lower(line.substr(0, 12)) == "retry-after:") {
+                r.retry_after = line.substr(12);
+                r.retry_after.erase(0, r.retry_after.find_first_not_of(' '));
+            }
+        }
+        break;
+    }
+    r.body = data.substr(pos);
+    r.ok = r.status != 0 && r.body.size() <= kMaxPage;
+    r.too_big = r.body.size() > kMaxPage;
+    return r;
+}
+
+void curl_read_cb(bufferevent* bev, void* arg) {
+    auto* c = static_cast<Curl*>(arg);
+    evbuffer* in = bufferevent_get_input(bev);
+    const std::size_t n = evbuffer_get_length(in);
+    if (c->data.size() + n > kMaxPage + 8192) {  // too much: stop collecting, the result is "too big"
+        evbuffer_drain(in, n);
+        c->data.assign(kMaxPage + 8193, 'x');
+        return;
+    }
+    const std::size_t old = c->data.size();
+    c->data.resize(old + n);
+    evbuffer_remove(in, &c->data[old], n);
+}
+
+void curl_event_cb(bufferevent* bev, short what, void* arg) {
+    if (!(what & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
+    auto* c = static_cast<Curl*>(arg);
+    int status = 0;
+    ::waitpid(c->pid, &status, 0);  // the pipe is closed: curl is ending
+    const CurlOut result = parse_curl(c->data, status);
+    CurlDone done = std::move(c->done);
+    bufferevent_free(bev);
+    delete c;
+    done(result);
+}
+
+// `config` is curl's config file text. `done` is called once, on the event loop.
+void run_curl(const std::string& config, CurlDone done) {
+    int in[2], out[2];
+    if (::pipe(in) != 0) return done(CurlOut{});
+    if (::pipe(out) != 0) {
+        ::close(in[0]); ::close(in[1]);
+        return done(CurlOut{});
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        for (int fd : {in[0], in[1], out[0], out[1]}) ::close(fd);
+        return done(CurlOut{});
+    }
+    if (pid == 0) {
+        ::dup2(in[0], 0);
+        ::dup2(out[1], 1);
+        const int null = ::open("/dev/null", O_WRONLY);
+        if (null >= 0) ::dup2(null, 2);
+        for (int fd = 3; fd < 64; ++fd) ::close(fd);
+        ::execlp("curl", "curl", "-s", "-K", "-", "-D", "-", "--max-time", std::to_string(kFetchSeconds).c_str(),
+                 "--connect-timeout", "5", "--proto", "=http,https", nullptr);
+        ::_exit(127);
+    }
+    ::close(in[0]);
+    ::close(out[1]);
+    (void)!::write(in[1], config.data(), config.size());  // small: fits the pipe
+    ::close(in[1]);
+    ::fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    evutil_make_socket_nonblocking(out[0]);
+    auto* c = new Curl;
+    c->pid = pid;
+    c->done = std::move(done);
+    c->out = bufferevent_socket_new(g.base, out[0], BEV_OPT_CLOSE_ON_FREE);
+    bufferevent_setcb(c->out, curl_read_cb, nullptr, curl_event_cb, c);
+    bufferevent_enable(c->out, EV_READ);
+}
+
+// ---- the peer list from the server ------------------------------------------------
 
 void set_peers_status(const char* status) {
     if (g.peers_status == status) return;
@@ -132,51 +265,6 @@ std::string keep_peers(const std::string& body) {
     return out;
 }
 
-// A value inside curl's config file: no quote, backslash or control byte.
-bool config_safe(const std::string& v) {
-    for (unsigned char c : v)
-        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') return false;
-    return true;
-}
-
-void fetch_read_cb(bufferevent* bev, void* arg) {
-    auto* f = static_cast<Fetch*>(arg);
-    evbuffer* in = bufferevent_get_input(bev);
-    const std::size_t n = evbuffer_get_length(in);
-    if (f->data.size() + n > kMaxPage + 16) {  // too much: stop reading, the result will be "bad"
-        evbuffer_drain(in, n);
-        f->data.assign(kMaxPage + 17, 'x');
-        return;
-    }
-    const std::size_t old = f->data.size();
-    f->data.resize(old + n);
-    evbuffer_remove(in, &f->data[old], n);
-}
-
-void fetch_event_cb(bufferevent* bev, short what, void* arg) {
-    if (!(what & (BEV_EVENT_EOF | BEV_EVENT_ERROR))) return;
-    auto* f = static_cast<Fetch*>(arg);
-    int status = 0;
-    ::waitpid(f->pid, &status, 0);  // the pipe is closed: curl is ending
-    g.fetching = false;
-    // curl printed the body, a newline and the HTTP status (-w).
-    const std::size_t cut = f->data.rfind('\n');
-    const int code = (WIFEXITED(status) && WEXITSTATUS(status) == 0 && cut != std::string::npos &&
-                      f->data.size() <= kMaxPage) ? std::atoi(f->data.c_str() + cut + 1) : 0;
-    if (code == 0) {
-        set_peers_status(f->data.size() > kMaxPage ? "bad" : "unreachable");
-    } else if (code == 401 || code == 403) {
-        set_peers_status("refused");
-    } else if (code != 200) {
-        set_peers_status("bad");
-    } else {
-        g.peers_text = keep_peers(f->data.substr(0, cut));
-        set_peers_status("ok");
-    }
-    bufferevent_free(bev);
-    delete f;
-}
-
 void fetch_peers() {
     if (g.config.server.empty() || g.fetching || g.stopping) return;
     if (g.list_password.empty()) return set_peers_status("no-login");
@@ -184,41 +272,23 @@ void fetch_peers() {
     if ((url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) ||
         !config_safe(url) || !config_safe(g.config.serial) || !config_safe(g.list_password))
         return set_peers_status("bad");
-    const std::string config = "url = \"" + url + "\"\nuser = \"" + g.config.serial + ":" + g.list_password + "\"\n";
-
-    int in[2], out[2];
-    if (::pipe(in) != 0) return set_peers_status("unreachable");
-    if (::pipe(out) != 0) {
-        ::close(in[0]); ::close(in[1]);
-        return set_peers_status("unreachable");
-    }
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        for (int fd : {in[0], in[1], out[0], out[1]}) ::close(fd);
-        return set_peers_status("unreachable");
-    }
-    if (pid == 0) {
-        ::dup2(in[0], 0);
-        ::dup2(out[1], 1);
-        const int null = ::open("/dev/null", O_WRONLY);
-        if (null >= 0) ::dup2(null, 2);
-        for (int fd = 3; fd < 64; ++fd) ::close(fd);
-        ::execlp("curl", "curl", "-s", "-K", "-", "--max-time", std::to_string(kFetchSeconds).c_str(),
-                 "--connect-timeout", "5", "--proto", "=http,https", "-w", "\n%{http_code}", nullptr);
-        ::_exit(127);
-    }
-    ::close(in[0]);
-    ::close(out[1]);
-    (void)!::write(in[1], config.data(), config.size());  // small: fits the pipe
-    ::close(in[1]);
-    ::fcntl(out[0], F_SETFD, FD_CLOEXEC);
-    evutil_make_socket_nonblocking(out[0]);
-    auto* f = new Fetch;
-    f->pid = pid;
-    f->out = bufferevent_socket_new(g.base, out[0], BEV_OPT_CLOSE_ON_FREE);
-    bufferevent_setcb(f->out, fetch_read_cb, nullptr, fetch_event_cb, f);
-    bufferevent_enable(f->out, EV_READ);
     g.fetching = true;
+    run_curl("url = \"" + url + "\"\nuser = \"" + g.config.serial + ":" + g.list_password + "\"\n",
+             [](const CurlOut& r) {
+                 g.fetching = false;
+                 if (r.too_big) {
+                     set_peers_status("bad");
+                 } else if (!r.ok) {
+                     set_peers_status("unreachable");
+                 } else if (r.status == 401 || r.status == 403) {
+                     set_peers_status("refused");
+                 } else if (r.status != 200) {
+                     set_peers_status("bad");
+                 } else {
+                     g.peers_text = keep_peers(r.body);
+                     set_peers_status("ok");
+                 }
+             });
 }
 
 void refresh_cb(evutil_socket_t, short, void*) { fetch_peers(); }
@@ -231,11 +301,93 @@ std::string device_serial() {
     return text;
 }
 
+// ---- enrolment -------------------------------------------------------------------
+// The browser sends only the activation code (POST /enrol). The bridge talks to the
+// enrolment server and gives the logins to the client with ENROL (softphone/ENROLLMENT.md).
+
+// https, or plain http to this machine (tests): the code and the logins go there.
+bool enrol_url_allowed(const std::string& url) {
+    if (url.compare(0, 8, "https://") == 0) return config_safe(url);
+    for (const char* h : {"http://127.0.0.1", "http://localhost", "http://[::1]"}) {
+        const std::size_t n = std::strlen(h);
+        if (url.compare(0, n, h) == 0 && (url.size() == n || url[n] == ':' || url[n] == '/')) return config_safe(url);
+    }
+    return false;
+}
+
+void enrol_run(const std::vector<web::Step>& steps);
+
+void enrol_publish() {
+    std::string view;
+    using S = web::EnrolFlow::Status;
+    const std::string& why = g.flow.message();
+    if (g.flow.status() == S::NeedCode) view = "NEED_CODE" + (why.empty() ? "" : " " + why);
+    else if (g.flow.status() == S::Working) view = "ENROLLING" + (why.empty() ? "" : " " + why);
+    if (view.empty() || view == g.enrol_view) {
+        if (view.empty()) g.enrol_view.clear();
+        return;
+    }
+    g.enrol_view = view;
+    if (view.compare(0, 9, "NEED_CODE") == 0 || g.state.empty() || g.state.compare(0, 9, "NEED_CODE") == 0)
+        g.state = view;  // for a browser that connects late
+    broadcast(view);
+}
+
+void enrol_post(const std::string& path, const std::string& body, bool confirming) {
+    auto answer = [confirming](const CurlOut& r) {
+        const web::ServerResult res = web::from_http(r.ok && !r.too_big, r.status, r.retry_after, r.body,
+                                                     g.config.serial, confirming);
+        enrol_run(confirming ? g.flow.confirm_result(res) : g.flow.enrol_result(res));
+    };
+    std::string data;
+    for (char c : body) data += c == '"' ? std::string("\\\"") : std::string(1, c);
+    if (body.empty() || !config_safe(g.config.enrol)) return answer(CurlOut{});
+    run_curl("url = \"" + g.config.enrol + path + "\"\nheader = \"Content-Type: application/json\"\ndata = \"" +
+                 data + "\"\n",
+             answer);
+}
+
+void enrol_step(const web::Step& step) {
+    if (g.stopping) return;
+    switch (step.kind) {
+    case web::Step::Kind::Enrol:
+        return enrol_post("/enrol", web::enrol_body(g.config.serial, step.text), false);
+    case web::Step::Kind::Confirm:
+        return enrol_post("/confirm", web::confirm_body(g.config.serial, step.text), true);
+    case web::Step::Kind::Send:
+        if (g.to_client) bufferevent_write(g.to_client, (step.text + "\n").data(), step.text.size() + 1);
+        g.flow.sent(step.text);
+        return;
+    }
+}
+
+void enrol_run(const std::vector<web::Step>& steps) {
+    enrol_publish();
+    for (const web::Step& step : steps) {
+        auto* copy = new web::Step(step);
+        timeval after{static_cast<time_t>(step.delay.count()), 0};
+        event_base_once(g.base, -1, EV_TIMEOUT,
+                        [](evutil_socket_t, short, void* arg) {
+                            auto* st = static_cast<web::Step*>(arg);
+                            enrol_step(*st);
+                            delete st;
+                        },
+                        copy, &after);
+    }
+}
+
+// A line from the SIP client, for the flow (it is also forwarded unless it is NEED_ACCOUNT).
+void enrol_feed(const std::string& line) {
+    if (!g.config.enrol.empty()) enrol_run(g.flow.line(line));
+}
+
 // ---- the client process ----------------------------------------------------
 
 void stop_all(int code);
 
 void fetch_peers();
+void enrol_feed(const std::string& line);
+void enrol_run(const std::vector<web::Step>& steps);
 
 void on_client_line(const std::string& line) {
     if (line.compare(0, 7, "DEVICE ") == 0 || line == "DEVICE") {  // a login: never shown
@@ -246,10 +398,16 @@ void on_client_line(const std::string& line) {
             g.list_password = password;
             fetch_peers();
         }
+        enrol_feed(line);
+        return;
+    }
+    if (line == "NEED_ACCOUNT" && !g.config.enrol.empty()) {  // the page asks for a code instead
+        enrol_feed(line);
         return;
     }
     if (is_state(line)) g.state = line;
     broadcast(line);
+    enrol_feed(line);
 }
 
 void read_cb(bufferevent* bev, void*) {
@@ -427,6 +585,20 @@ void handle_command(evhttp_request* req) {
     reply(req, 204, "text/plain", "");
 }
 
+// The browser gives the activation code; everything else stays in the bridge.
+void handle_enrol(evhttp_request* req) {
+    if (g.config.enrol.empty()) return reply(req, 404, "text/plain", "not found\n");
+    evbuffer* in = evhttp_request_get_input_buffer(req);
+    if (evbuffer_get_length(in) > 64) return reply(req, 413, "text/plain", "too long\n");
+    std::string code(evbuffer_get_length(in), '\0');
+    evbuffer_remove(in, &code[0], code.size());
+    if (!web::valid_code(code)) return reply(req, 400, "text/plain", "not a code\n");
+    if (g.flow.status() != web::EnrolFlow::Status::NeedCode) return reply(req, 409, "text/plain", "no code is asked for\n");
+    log("activation code given");  // never the code itself
+    enrol_run(g.flow.code(code));
+    reply(req, 204, "text/plain", "");
+}
+
 void request_cb(evhttp_request* req, void*) {
     const std::string path = evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) ?
                              evhttp_uri_get_path(evhttp_request_get_evhttp_uri(req)) : "";
@@ -435,7 +607,7 @@ void request_cb(evhttp_request* req, void*) {
     if (method != EVHTTP_REQ_GET && !post) return reply(req, 405, "text/plain", "method\n");
 
     const bool page = path == "/" || path == "/index.html";
-    if (int code = refuse(req, !page, post && path == "/command")) return reply(req, code, "text/plain", "refused\n");
+    if (int code = refuse(req, !page, post && (path == "/command" || path == "/enrol"))) return reply(req, code, "text/plain", "refused\n");
 
     if (page && !post) {
         std::string html;
@@ -447,6 +619,7 @@ void request_cb(evhttp_request* req, void*) {
     }
     if (path == "/events" && !post) return handle_events(req);
     if (path == "/command" && post) return handle_command(req);
+    if (path == "/enrol" && post) return handle_enrol(req);
     if (path == "/peers" && !post) {
         if (!g.config.server.empty()) {  // from the server: the status says how fresh it is
             evhttp_add_header(evhttp_request_get_output_headers(req), "X-Peers-Status", g.peers_status.c_str());
@@ -465,11 +638,13 @@ void keepalive_cb(evutil_socket_t, short, void*) {
 
 int usage(int code) {
     std::fprintf(stderr,
-                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...\n"
+                 "usage: web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...\n"
                  "  -b  address to listen on (default 127.0.0.1); another address needs a token\n"
                  "  -p  port (default 8080; 0 picks one and prints it)\n"
                  "  -t  token the browser must send (or the environment variable WEB_BRIDGE_TOKEN)\n"
                  "  -S  URL of the peer list on the server (needs curl); the login comes from the client's DEVICE line\n"
+                 "  -E  URL of the enrolment server (https://name): the page asks for an activation code, and the\n"
+                 "      list is fetched from it unless -S is given\n"
                  "  -n  the device's user name on the server (default: the Pi's serial number)\n"
                  "  -r  seconds between two fetches of the list (default 30)\n");
     return code;
@@ -480,7 +655,7 @@ int usage(int code) {
 int main(int argc, char** argv) {
     if (const char* t = std::getenv("WEB_BRIDGE_TOKEN")) g.config.token = t;
     int c;
-    while ((c = ::getopt(argc, argv, "b:p:t:d:P:S:n:r:h")) != -1) {
+    while ((c = ::getopt(argc, argv, "b:p:t:d:P:S:E:n:r:h")) != -1) {
         switch (c) {
         case 'b': g.config.address = optarg; break;
         case 'p': g.config.port = std::atoi(optarg); break;
@@ -488,6 +663,7 @@ int main(int argc, char** argv) {
         case 'd': g.config.web_dir = optarg; break;
         case 'P': g.config.peers_file = optarg; break;
         case 'S': g.config.server = optarg; break;
+        case 'E': g.config.enrol = optarg; break;
         case 'n': g.config.serial = optarg; break;
         case 'r': g.config.refresh = std::atoi(optarg); break;
         default: return usage(c == 'h' ? 0 : 2);
@@ -495,7 +671,13 @@ int main(int argc, char** argv) {
     }
     for (int i = optind; i < argc; ++i) g.config.client.push_back(argv[i]);
     if (g.config.client.empty() || g.config.port < 0 || g.config.port > 65535 || g.config.refresh < 1) return usage(2);
+    while (g.config.enrol.size() > 8 && g.config.enrol.back() == '/') g.config.enrol.pop_back();
+    if (!g.config.enrol.empty() && g.config.server.empty()) g.config.server = g.config.enrol + "/device/peers.txt";
     if (!g.config.server.empty() && g.config.serial.empty()) g.config.serial = device_serial();
+    if (!g.config.enrol.empty() && (!enrol_url_allowed(g.config.enrol) || !web::valid_serial(g.config.serial))) {
+        std::fprintf(stderr, "web-bridge: -E needs an https address and a device serial number (-n)\n");
+        return 2;
+    }
     if (!loopback(g.config.address) && g.config.token.empty()) {
         std::fprintf(stderr, "web-bridge: listening on %s needs a token (-t or WEB_BRIDGE_TOKEN)\n", g.config.address.c_str());
         return 2;

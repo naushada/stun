@@ -57,7 +57,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    refreshes it; the page reads `/peers` as now.
    *Done when:* the list matches the server's, and a wrong login or an offline
    server shows a clear message. Tests with a fake server.
-3. (**not started**) **Enrolment.** The page asks for the activation code; the bridge calls
+3. (**built**, tested in the container with a fake server; not tried on a Pi) **Enrolment.** The page asks for the activation code; the bridge calls
    `/enrol` and `/confirm` with the Pi's serial number and sends `ENROL` to the
    client ([ENROLLMENT.md](ENROLLMENT.md)). `ENROL` becomes an
    allowed command, from the bridge only, never from the browser.

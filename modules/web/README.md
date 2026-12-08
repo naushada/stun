@@ -16,7 +16,7 @@ browser ──HTTP──▶ web-bridge ──stdin/stdout pipes──▶ sip-cli
 ```
 
 ```sh
-web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-n serial] [-r seconds] -- client command...
+web-bridge [-b address] [-p port] [-t token] [-d web-dir] [-P peers-file] [-S url] [-E url] [-n serial] [-r seconds] -- client command...
 web-bridge -p 8080 -P /tmp/peers.txt -- sip-client -c /usr/share/stun/config/sip-device.lua -a control
 ```
 
@@ -28,6 +28,7 @@ Then open `http://localhost:8080/`. Installed: `/usr/bin/web-bridge` and the pag
 | `GET /` | the page |
 | `GET /events` | server-sent events: `data: <line>` for each line the client writes. A browser that connects late first gets the last status line |
 | `POST /command` | one line to the client: `CALL <sip-uri>`, `HANGUP` or `ACCOUNT <user> <password>`. Needs the header `X-Softphone: 1` |
+| `POST /enrol` | the activation code, as the body (with `-E`): `204` taken, `400` not a code, `409` no code is asked for now |
 | `GET /peers` | the peer list (`sip:... name` per line): from the server with `-S`, else the file given with `-P`. With `-S` the header `X-Peers-Status` is `ok`, `no-login`, `refused`, `unreachable` or `bad`, and the body is the last good list |
 
 ## Safety
@@ -58,9 +59,30 @@ command line). Only `sip:` lines are kept, without the device's own entry. A fai
 fetch keeps the last good list and sets `X-Peers-Status`; the page shows a note.
 No fetch is made until the client has sent its `DEVICE` line.
 
+## Enrolment
+
+`-E https://name` (plain `http` only to this machine, for tests) turns on enrolment
+([ENROLLMENT.md](../../softphone/ENROLLMENT.md)); `-n` must be the device's serial
+number (default: the Pi's). The list is then fetched from `<name>/device/peers.txt`
+unless `-S` is given.
+
+- The client's `NEED_ACCOUNT` is not forwarded; the page gets `NEED_CODE [reason]`
+  and shows a code form. After a code, it gets `ENROLLING [reason]` (such as
+  "Trying again: cannot reach the server") until the client is registered.
+- The browser sends only the code. The bridge posts `/enrol`, writes `ENROL ...`
+  to the client, waits for its `DEVICE` line, posts `/confirm`, then writes
+  `CONFIRMED`. Retries wait 5 s, doubling to 5 min; a `429` waits its `Retry-After`.
+  A refused code asks again at once. A revoked device asks for a code again.
+- The logic is `src/enrol.cpp` (no I/O; `test/enrol_test.cpp`), a port of
+  `EnrolFlow.java` and `Enrolment.java`. The codes and passwords never reach the
+  browser, a log or a command line (curl reads them from its standard input).
+- Not done: waiting for the network and the right time before the code is asked
+  for (the Pi has no clock until the network sets it). Until then a confirm or
+  enrol fails and is retried.
+
 ## Not done
 
-- **Enrolment** (activation code) and the **Wi-Fi screen**: not in the page yet.
+- The **Wi-Fi screen**: not in the page yet.
 - **Starting it at boot** and **a kiosk browser on the Pi**: not written.
 - Same-origin only: the browser must open the page from the bridge itself.
 
