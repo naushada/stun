@@ -253,6 +253,12 @@ private:
     std::thread thread_;
 
 public:
+    // The From header of the last INVITE.
+    std::string invite_from() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return header(invite_, "From", "f");
+    }
+
     // Audio from the peer: `count` RTP packets (u-law silence) to the client's media port,
     // which is the one in the INVITE's SDP.
     void send_rtp(int count) {
@@ -716,6 +722,35 @@ void test_enrolled_device() {
     CHECK_EQ(by_hand.event(), "ERROR no device to confirm");
 }
 
+// The callee's phone shows the device's name, not its serial number.
+void test_caller_name() {
+    AccountDir account;
+    Peer peer(needs("sipPass123"));
+    Client client(peer, "", 200ms, 400ms, account.file);
+    CHECK_EQ(client.event(), "NEED_ACCOUNT");
+    client.send(kEnrol);  // name "Front desk"
+    CHECK_EQ(client.event(), "REGISTERED");
+    CHECK_EQ(client.event(), "DEVICE listPass456 sipPass123 Front desk");
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "RINGING");
+    CHECK_EQ(client.event(), "CONNECTED");
+    const std::string from = peer.invite_from();
+    // (Sofia writes the header without a space before the "<")
+    CHECK_EQ(from.substr(0, 34), "\"Front desk\"<sip:10000000a1b2c3d4@");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+}
+
+// An account set by hand has no device name: the From header stays as it was.
+void test_no_caller_name_without_a_device() {
+    Peer peer;
+    Client client(peer);
+    connect(client, peer);
+    CHECK(peer.invite_from().find('"') == std::string::npos);
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+}
+
 void test_unusable_account_file() {
     AccountDir account;
     if (std::FILE* f = std::fopen(account.file.c_str(), "w")) {
@@ -847,6 +882,8 @@ int main() {
     test_no_audio_ends_the_call();
     test_audio_keeps_the_call_up();
     test_media_timeout_off();
+    test_caller_name();
+    test_no_caller_name_without_a_device();
     test_call_refused();
     test_challenged_call();
     test_first_account();

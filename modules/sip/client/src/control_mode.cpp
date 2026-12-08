@@ -41,6 +41,21 @@ std::string with_user(const std::string& uri, const std::string& user) {
            uri.substr((at == std::string::npos ? colon : at) + 1);
 }
 
+// The caller's name in the From header of a call, as `"Name" <uri>`: it is what the
+// callee's phone shows instead of the serial number. Only printable ASCII without a
+// quote or backslash is kept (a name from the server is such a text already), at
+// most 32 characters; nothing left means the plain address.
+std::string from_with_name(const std::string& from, const std::string& name) {
+    std::string clean;
+    for (unsigned char c : name)
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') clean += static_cast<char>(c);
+    clean.erase(0, clean.find_first_not_of(' '));
+    if (clean.size() > 32) clean.resize(32);
+    clean.erase(clean.find_last_not_of(' ') + 1);
+    if (clean.empty()) return from;
+    return "\"" + clean + "\" <" + from + ">";
+}
+
 void use_account(Config& config, const std::string& user, const std::string& password) {
     config.username = user;
     config.password = password;
@@ -292,7 +307,8 @@ struct ControlSession {
         impl->call_auth_attempted = false;
         impl->abandoning = false;
         SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s sdp=%s", to.c_str(), offer.c_str());
-        nua_invite(impl->call_handle, SIPTAG_FROM_STR(impl->config.from.c_str()),
+        const std::string from = from_with_name(impl->config.from, device ? device->name : "");
+        nua_invite(impl->call_handle, SIPTAG_FROM_STR(from.c_str()),
                    SIPTAG_TO_STR(to.c_str()), SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                    SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
     }
