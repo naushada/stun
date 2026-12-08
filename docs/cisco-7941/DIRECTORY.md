@@ -1,6 +1,6 @@
 # Directory on the Cisco phone
 
-Status: **task 1 done (2026-12-08):** the phone shows a hand-made list under the Directories button. Next: task 2, dialling from an entry. Context: [BRINGUP.md](BRINGUP.md).
+Status: **tasks 1 and 2 done (2026-12-08):** the phone shows a hand-made list under the Directories button, and an entry dials. Next: task 3, generating the list from the registered users. Context: [BRINGUP.md](BRINGUP.md).
 
 ## 1. Goal
 
@@ -66,10 +66,17 @@ Each is finished, tested and committed before the next starts.
      small handler that sends `text/xml` (see [BRINGUP.md](BRINGUP.md) §6).
    - The list shown is only what the file holds. The phone does not know who is
      registered.
-2. (**not started**) **Dial from an entry.** Pick an entry on the phone and call it
+2. (**done**) **Dial from an entry.** Pick an entry on the phone and call it
    (`alice`, then a numeric account if a name will not dial).
    *Done when:* the phone rings the other client with audio, and what the
    `Telephone` field must hold is written down.
+   *Found (2026-12-08):* an entry with the bare user name in `Telephone`
+   (`00000000cbc8edf5`) dials `sip:<name>@217.217.253.235`; the phone adds the
+   domain it uses. The call rang the Pi (serve mode), was answered, and carried
+   clear audio both ways. Three things had to be right first, none in the
+   directory: the server accepts the IP as a call domain, the callee runs in
+   `serve` mode, and the callee's account exists (see [BRINGUP.md](BRINGUP.md) §8
+   and §6). A name with letters dials as well as digits.
 3. (**not started**) **Generate the XML from `peers.txt`.** A small program turns the list
    into the XML, one entry per registered user, leaving the phone itself out.
    Tests first, with sample lists (none, one, special characters in a name).
@@ -91,6 +98,5 @@ beyond the directory, and a list for other phone models.
 - The old HTTP client may not accept the address, the format, or a login. Task 1
   finds out before anything else is built; stop and reconsider if it only works
   without a login and the list must stay private.
-- A directory entry may not dial a non-numeric user name (task 2). Then the
-  list is only useful for numeric accounts.
+- (Settled in task 2: an entry with a non-numeric user name dials.)
 - The list reveals every registered name to anyone who can reach the endpoint.

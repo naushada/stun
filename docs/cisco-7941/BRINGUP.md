@@ -168,6 +168,40 @@ The menu's item holds an address too (`DIRECTORY_HOST` in the sample), so the
 `sed` fills it. A change of the Mac's address needs both the config and the menu
 file updated.
 
+### A call from the Cisco to the Pi (worked, 2026-12-08)
+
+1. On the Pi, run the client in **serve** mode: `-a control` answers every
+   incoming call with `486 Busy Here` (`control_mode.cpp`: "incoming calls are not
+   supported yet"); only `serve` auto-answers. `sip-device.lua` has no user name or
+   password for `serve`, so use a wrapper that reads the saved login (no secret in
+   it) and builds the addresses as control mode does (user in both `from` and
+   `registrar`, otherwise the REGISTER is rejected with `401`):
+
+   ```bash
+   cat > /tmp/serve.lua <<'EOF'
+   local c = dofile("/usr/share/stun/config/sip-device.lua")
+   local a = dofile("/var/lib/softphone/account.lua").account
+   local server = os.getenv("SIP_SERVER")
+   c.from = "sip:" .. a.username .. "@" .. server:match("^[^:]+")
+   c.registrar = "sip:" .. a.username .. "@" .. server
+   c.username = a.username
+   c.password = a.password
+   c.account_file = nil
+   return c
+   EOF
+   AUDIO_DEVICE=default SIP_SERVER=217.217.253.235:5080 sip-client -c /tmp/serve.lua -a serve
+   ```
+   Expect `401 challenge: sending credentials` then `registered (200)`.
+2. On the Cisco: Directories, `4`, the entry, **Dial**. The directory entry holds
+   the bare user name in `Telephone`; the phone adds the domain.
+3. Result: ringing on the Pi, answered by itself, audio both ways, clear. The
+   phone's own page `device.statistics.streaming.0`
+   (`http://192.168.1.5/CGI/Java/Serviceability?adapter=device.statistics.streaming.0`)
+   showed the last call: remote `217.217.253.235/35562` (the media relay), 1238
+   packets sent, 1236 received, none lost, MOS 4.5. Use it first when audio is
+   missing: packets in both directions mean the network is fine and the fault is a
+   handset, a volume or a mute.
+
 ### Phone key sequences (quick reference)
 
 Keys: **Settings** is the button with a page and a tick box (bottom right of the
@@ -232,6 +266,33 @@ application load; if that happens, §5.
   `scripts/setup-kamailio-phase-a.sh`; a server built before that change needs it
   added by hand to `/etc/kamailio/kamailio.cfg`.
 - Registered users: `sudo kamctl ul show`.
+- **Both domains must be accepted for calls (2026-12-08).** The live
+  `kamailio.cfg` first allowed only `in-media.duckdns.org` as the From domain of a
+  new call. This phone uses the server **IP** in its URIs (it resolves the name
+  and builds addresses from the result: `cmname=… cmIp=217.217.253.235` in its
+  log), so its REGISTER was accepted (REGISTER is exempt) but every INVITE got a
+  plain `403 Forbidden` with no `407` first. Internet scanners using the IP got the
+  same `403`. The fix, in `route[AUTH]` (lines 177 and 182 of the live file), is to
+  accept both names; the IP domain still requires a password:
+
+  ```
+  if (!is_method("REGISTER") && ($fd != "in-media.duckdns.org" && $fd != "217.217.253.235")) {
+  if (is_method("REGISTER") || ($fd == "in-media.duckdns.org" || $fd == "217.217.253.235")) {
+  ```
+  Back up first, then `kamailio -c -f /etc/kamailio/kamailio.cfg` before
+  `systemctl restart kamailio`. `scripts/setup-kamailio-phase-a.sh` still tests
+  the IP only, so it does not match the live file (open item below).
+- A call to a user also needs an account for the **caller's** domain. The Cisco
+  (`yahaya@217.217.253.235`) was already there; the Pi's account exists under both
+  domains. The `ha1` stored for a domain depends on it: copy the Pi's own hash
+  (`printf 'user:realm:password' | md5sum`, computed on the device) or add the
+  account again, never copy a row between domains.
+- How a capture found it: a `tcpdump` to a file on the VPS
+  (`sudo timeout 60 tcpdump -ni any -s0 -w /tmp/sip.pcap 'port 5080'`, then
+  `tcpdump -nr … -A | grep -aE "^(INVITE|SIP/2.0 40)|^From:|^To:"`). Kamailio logs
+  nothing for `sl_send_reply`, and a piped `tcpdump | grep` showed nothing.
+- The log of the phone showed the same call in order: `INVITE`, `407`, `INVITE` with
+  credentials, `100`, `200 OK`.
 
 ### Where the SIP password lives, and what goes over the wire
 
@@ -364,28 +425,18 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
-- **Call from the Cisco to the Pi gets `403` (2026-12-08, cause not yet confirmed).**
-  The phone dialled `sip:00000000cbc8edf5@217.217.253.235` from the directory
-  entry (the `Telephone` value is the bare user name; the phone adds the domain)
-  and Kamailio answered `403` at once, with no `407`. The Pi's account is under
-  `in-media.duckdns.org`, the phone's under the IP, and `scripts/setup-kamailio-phase-a.sh`
-  sends `403` when the From domain is not the server IP. Needed from the VPS:
-  `sudo grep -nE "403|404|use_domain|alias|myself" /etc/kamailio/kamailio.cfg`
-  and the Kamailio log around the attempt. If the domain is the cause, either add
-  the Pi's account under the IP (`kamctl add 00000000cbc8edf5@217.217.253.235
-  '<password>'`, password from `/var/lib/softphone/account.lua` on the Pi, then
-  start the client with `SIP_SERVER=217.217.253.235:5080`), or make Kamailio treat
-  both names as one domain.
 - **The Raspberry Pi image on the SD card has no `softphone.service`.** It was
   built before the boot-service change (`6e075ee`); only `softphone-wifi-seed.service`
   is there. Start the client by hand (`docs/rpi-verification.md` §3, with
   `AUDIO_DEVICE=default`; the USB headset is card 1 and the default) until the
   image is rebuilt and flashed. Incoming calls are answered by the client itself;
   the control commands are only `CALL`, `HANGUP`, `QUIT` and `ACCOUNT`.
+- `scripts/setup-kamailio-phase-a.sh` accepts only the server IP as the From domain of a call, and the live file only the DNS name until the change above: bring the script in line with the live config (both names) before a rebuild.
+- Control mode (`-a control`, used by the screen UI) cannot receive calls; it answers `486`. Incoming calls would need to be added there.
 - Check that the enrolment client verifies the server certificate (the
   password crosses the wire once there).
 - A **live** list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (task 1 done with a hand-made list; tasks 2 to 5 open).
-- Calling **from** the phone needs a numeric account to dial; DTMF is untested.
+- Calling **from** the phone works to a user name picked from the directory (task 2 of DIRECTORY.md); dialling digits on the keypad to a name is not possible, so non-numeric accounts are reached only through the directory. DTMF is untested.
 - **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain
   account if it was added only to get started.

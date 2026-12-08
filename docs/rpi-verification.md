@@ -41,6 +41,8 @@ SIP_SERVER=VPS_NAME:5080 SIP_ACCOUNT_FILE=/var/lib/softphone/account.lua \
   sip-client -c /usr/share/stun/config/sip-device.lua -a control
 ```
 
+Note: `-a control` rejects incoming calls with `486`; to receive calls run `-a serve` with the wrapper in [docs/cisco-7941/BRINGUP.md](cisco-7941/BRINGUP.md) (section "A call from the Cisco to the Pi").
+
 Expect `NEED_ACCOUNT` the first time. Either type `ACCOUNT bob <password>` (it
 shows on screen), or enrol with an activation code
 ([ENROLLMENT.md](../softphone/ENROLLMENT.md)); then expect `REGISTERED`. Run it
