@@ -154,9 +154,12 @@ ended by itself after 30 s without audio.
 cat /proc/asound/cards
 ```
 
-It must list the USB headset as card 0. If it lists only `bcm2835 Headphones`, the headset
-did not start (a known fault in the image's sound card order, not yet fixed in the image):
-the call connects but nothing is heard or sent. Until the image is fixed, end any call, then:
+It must list the USB headset as card 0 (`USB-Audio - ...`). Without a USB headset it lists
+nothing: the Pi's own audio is not loaded, because it has no microphone input.
+
+An image built **before the sound card order was fixed** (2026-12-08) lists only
+`bcm2835 Headphones`. The headset did not start, so a call connects with no sound either
+way. Rebuild and reflash. Until then, end any call, then:
 
 ```sh
 systemctl stop softphone
