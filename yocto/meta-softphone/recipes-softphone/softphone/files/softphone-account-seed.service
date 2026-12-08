@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the account seed from the boot partition
+# Only when flash-sd.sh --account left one.
+ConditionPathExists=/boot/account-seed.lua
+RequiresMountsFor=/boot
+Before=softphone.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/softphone-account-seed
+StateDirectory=softphone
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,79 @@
+#!/bin/sh
+# Apply a login that flash-sd.sh --account left on the boot partition (account-seed.lua).
+#
+# Once, at boot, before the softphone starts: if the seed is a valid account file (exactly the
+# format the SIP client writes, with plain values; checked here, not trusted because the card
+# can be edited by anyone who has it), it replaces /var/lib/softphone/account.lua, which only
+# root can read. Either way the copy on the boot partition is overwritten and removed.
+# It is never run as Lua and its contents are never logged. Always exits 0: a bad seed must
+# not hold the boot back.
+#
+# The rules are those of yocto/account-seed.py; scripts/test-account-seed.sh checks they agree.
+#
+# The paths can be moved for a test.
+seed=${SOFTPHONE_BOOT:-/boot}/account-seed.lua
+dst=${SOFTPHONE_STATE:-/var/lib/softphone}/account.lua
+
+[ -f "$seed" ] || exit 0
+umask 077
+
+valid() {
+    f=$1
+    export LC_ALL=C
+    [ "$(wc -c <"$f")" -le 2048 ] || return 1
+    # only printable ASCII and new lines, and a new line at the end
+    ! grep -q '[^ -~]' "$f" || return 1
+    [ "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" = '\n' ] || return 1
+    n=0 state=body seen=
+    while IFS= read -r line; do
+        n=$((n + 1))
+        if [ "$n" = 1 ]; then [ "$line" = 'return {' ] || return 1; continue; fi
+        if [ "$n" = 2 ]; then [ "$line" = '  ["account"] = {' ] || return 1; continue; fi
+        case $state in
+        body)
+            if [ "$line" = '  },' ]; then state=closed; continue; fi
+            case $line in '    ["'*'"] = "'*'",') ;; *) return 1 ;; esac
+            rest=${line#'    ["'}
+            key=${rest%%'"] = "'*}
+            value=${rest#*'"] = "'}
+            value=${value%'",'}
+            case $value in *'"'* | *'\'*) return 1 ;; esac
+            case " $seen " in *" $key "*) return 1 ;; esac
+            seen="$seen $key"
+            case $key in
+            username)
+                case $value in '' | *[!A-Za-z0-9._+-]*) return 1 ;; esac
+                [ ${#value} -le 64 ] || return 1 ;;
+            password)
+                [ ${#value} -ge 1 ] && [ ${#value} -le 64 ] || return 1 ;;
+            list_password)
+                case $value in *[!A-Za-z0-9]*) return 1 ;; esac
+                [ ${#value} -ge 8 ] && [ ${#value} -le 64 ] || return 1 ;;
+            name)
+                [ ${#value} -ge 1 ] && [ ${#value} -le 32 ] || return 1
+                case $value in ' '* | *' ') return 1 ;; esac ;;
+            confirmed)
+                case $value in yes | no) ;; *) return 1 ;; esac ;;
+            *) return 1 ;;
+            esac ;;
+        closed) [ "$line" = '}' ] || return 1; state=done ;;
+        *) return 1 ;;
+        esac
+    done <"$f"
+    [ "$state" = done ] || return 1
+    case " $seen " in *" username "*) ;; *) return 1 ;; esac
+    case " $seen " in *" password "*) ;; *) return 1 ;; esac
+    return 0
+}
+
+mkdir -p "$(dirname "$dst")" && chmod 700 "$(dirname "$dst")"
+if valid "$seed" && cp "$seed" "$dst.new" && chmod 600 "$dst.new" && mv "$dst.new" "$dst"; then
+    echo "applied the account seed"
+else
+    rm -f "$dst.new"
+    echo "the account seed is not a valid account file: ignored"
+fi
+: >"$seed"
+rm -f "$seed"
+sync
+exit 0

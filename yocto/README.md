@@ -102,6 +102,26 @@ copy on the boot partition. It is not in the image. WPA2-personal networks only
 
 The country code matters: a wrong one can make the Pi refuse channels.
 
+### Keep a device's login across a reflash (optional)
+
+A reflash erases the Pi's saved login, so it would need its activation code again. To keep it,
+save it from the running device before flashing, and put it on the new card:
+
+```sh
+./pull-account.sh <pi-address> ~/softphone-kitchen.lua      # a path outside this repository
+./flash-sd.sh --account ~/softphone-kitchen.lua /dev/disk4
+```
+
+- The file holds the device's passwords. It is made readable by you only, is refused if it exists or if
+  the path is inside the repository, and must not be shared or committed.
+- `flash-sd.sh` checks it first (`account-seed.py`: it must be exactly a login the client wrote, never
+  run as Lua) and writes it to the boot partition as `account-seed.lua`. On first boot
+  `softphone-account-seed.service` checks it again, moves it to the root-only login file and removes the
+  copy on the card. It is not in the image. A bad seed is ignored and removed, and the boot goes on.
+- It works only while the device is still **active on the server**. If you ran `devices.py reopen` or
+  `revoke` for it, the saved login no longer works: use the new activation code on the page instead.
+- It can be combined with `--wifi-ssid`.
+
 ## 4. Without `flash-sd.sh`: by hand
 
 Only if the script does not work for you. **Every command below needs the right

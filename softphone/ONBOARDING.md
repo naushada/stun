@@ -201,8 +201,22 @@ tells you whether audio flowed both ways: `received=0` means nothing came from t
 | "Ready" but no list of phones | The list is fetched from the server with the device's own login: see "peer list" in `journalctl` (`refused`, `unreachable`) |
 | Call connects, no sound | Section 8: the USB headset must be card 0 |
 | Page stays "In a call" after the other side hung up | Press **Disconnect**. The client also ends the call after 30 s without audio |
-| Reflashed the card | The Pi keeps its serial but lost its saved login: on the server `devices.py reopen <serial>`, then section 7 again |
+| Reflashed the card | The Pi keeps its serial but lost its saved login. Either put the login back (see "Keeping the login across a reflash" below), or on the server `devices.py reopen <serial>` and then section 7 again |
 | Device lost or stolen | On the server `devices.py revoke <serial>`; its SIP password stops working |
+
+## Keeping the login across a reflash
+
+Before you reflash a device that is already activated, save its login, and put it on the new card. It then
+registers by itself after the first boot, with no activation code (section 7 is skipped):
+
+```sh
+cd yocto
+./pull-account.sh <pi-address> ~/softphone-<name>.lua       # outside the repository; it holds passwords
+./flash-sd.sh --account ~/softphone-<name>.lua /dev/diskN
+```
+
+Do **not** run `devices.py reopen` for the device: that removes its SIP account on the server and the saved
+login stops working. Details: [../yocto/README.md](../yocto/README.md), section 3.
 
 ## Short version
 

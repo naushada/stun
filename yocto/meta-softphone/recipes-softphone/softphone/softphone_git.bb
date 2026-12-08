@@ -11,6 +11,8 @@ SRC_URI = " \
     file://softphone.service \
     file://softphone-wifi-connect.service \
     file://softphone-oled-run \
+    file://softphone-account-seed \
+    file://softphone-account-seed.service \
     file://softphone-oled.service \
     file://journald-softphone.conf \
     file://softphone-audio.conf \
@@ -30,7 +32,7 @@ OECMAKE_TARGET_COMPILE = "all"
 EXTRA_OECMAKE = "-DCMAKE_BUILD_TYPE=Release"
 
 # Start at boot: the SIP client, and the step that joins the saved Wi-Fi network.
-SYSTEMD_SERVICE:${PN} = "softphone.service softphone-wifi-connect.service softphone-oled.service"
+SYSTEMD_SERVICE:${PN} = "softphone.service softphone-wifi-connect.service softphone-oled.service softphone-account-seed.service"
 SYSTEMD_AUTO_ENABLE = "enable"
 
 do_install:append() {
@@ -41,11 +43,13 @@ do_install:append() {
     install -m 0755 ${WORKDIR}/softphone-run ${D}${libexecdir}/softphone-run
     install -m 0755 ${WORKDIR}/softphone-wifi-connect ${D}${libexecdir}/softphone-wifi-connect
     install -m 0755 ${WORKDIR}/softphone-oled-run ${D}${libexecdir}/softphone-oled-run
+    install -m 0755 ${WORKDIR}/softphone-account-seed ${D}${libexecdir}/softphone-account-seed
 
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${WORKDIR}/softphone.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/softphone-wifi-connect.service ${D}${systemd_system_unitdir}/
     install -m 0644 ${WORKDIR}/softphone-oled.service ${D}${systemd_system_unitdir}/
+    install -m 0644 ${WORKDIR}/softphone-account-seed.service ${D}${systemd_system_unitdir}/
 
     # A USB headset is the default sound card.
     install -d ${D}${sysconfdir}/modprobe.d

@@ -21,6 +21,16 @@
 # partition as wifi-seed.conf. On first boot it is moved to a file only root can
 # read and the copy on the boot partition is removed. It is not in the image.
 #
+# Account: keep a device's login across a reflash, so that its activation code is not needed
+# again. Save the login of the running device first (pull-account.sh), then:
+#   ./pull-account.sh <device-address> ~/softphone-kitchen.lua
+#   ./flash-sd.sh --account ~/softphone-kitchen.lua /dev/diskN
+# The file is checked (account-seed.py: it must be a login the client wrote, nothing else), and
+# written to the boot partition as account-seed.lua. On first boot it is checked again, moved to
+# the root-only login file and the copy on the boot partition is removed. It is not in the image.
+# It holds the device's passwords: keep it outside the repository. It works only while the device
+# is still active on the server (do not "devices.py reopen" it).
+#
 # Internal and system disks are refused unless --force. Uses sudo.
 
 set -euo pipefail
@@ -96,6 +106,7 @@ detect_sd() {
 # ── Argument parsing ──────────────────────────────────────────────────
 ASSUME_YES=0; DO_LIST=0; FORCE=0; SKIP_FORMAT=0
 WIFI_SSID=""; WIFI_COUNTRY="IN"; WIFI_SEED_TEXT=""; WIFI_PSK_FILE=""; NO_VERIFY=0
+ACCOUNT_FILE=""; ACCOUNT_GIVEN=0; ACCOUNT_SEED_TEXT=""; ACCOUNT_NAME=""
 POSARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -107,6 +118,7 @@ while [ $# -gt 0 ]; do
         --wifi-ssid)           WIFI_SSID="${2:-}"; [ $# -ge 2 ] && shift ;;
         --wifi-psk-file)       WIFI_PSK_FILE="${2:-}"; [ $# -ge 2 ] && shift ;;
         --wifi-country)        WIFI_COUNTRY="${2:-}"; [ $# -ge 2 ] && shift ;;
+        --account)             ACCOUNT_GIVEN=1; ACCOUNT_FILE="${2:-}"; [ $# -ge 2 ] && shift ;;
         -h|--help)             usage; exit 0 ;;
         -*)                    log_error "unknown option: $1"; usage; exit 1 ;;
         *)                     POSARGS+=("$1") ;;
@@ -140,6 +152,17 @@ if [ -n "$WIFI_SSID" ]; then
         log_error "Wi-Fi settings rejected."; exit 1
     fi
     unset WIFI_PSK
+fi
+
+# ── Check the account seed (before anything destructive) ──────────────────
+if [ "$ACCOUNT_GIVEN" = 1 ]; then
+    [ -n "$ACCOUNT_FILE" ] || { log_error "--account needs a file."; exit 1; }
+    command -v python3 >/dev/null || { log_error "python3 is needed to check the account file."; exit 1; }
+    [ -f "$ACCOUNT_FILE" ] || { log_error "--account: no such file: $ACCOUNT_FILE"; exit 1; }
+    if ! ACCOUNT_SEED_TEXT="$(python3 -I "$SCRIPT_DIR/account-seed.py" "$ACCOUNT_FILE")"; then
+        log_error "The account file is not a usable login (see above). Nothing was written."; exit 1
+    fi
+    ACCOUNT_NAME="$(python3 -I "$SCRIPT_DIR/account-seed.py" --name "$ACCOUNT_FILE")"
 fi
 
 # ── Resolve the image ─────────────────────────────────────────────────
@@ -255,6 +278,7 @@ echo "           built ${IMG_TIME:-?} — check that this is the build you expec
 echo "           ($IMG_SIZE compressed)"
 echo "  Machine: $MACHINE"
 [ -n "$WIFI_SSID" ] && echo "  Wi-Fi  : $WIFI_SSID ($WIFI_COUNTRY) → boot partition (wifi-seed.conf)"
+[ -n "$ACCOUNT_FILE" ] && echo "  Account: device '$ACCOUNT_NAME' → boot partition (account-seed.lua)"
 echo "  Target : $DEV  ${DEV_SIZE:+($DEV_SIZE${DEV_NAME:+, $DEV_NAME})}"
 echo "  Steps  : unmount → $([ "$SKIP_FORMAT" -eq 1 ] && echo '(skip format)' || echo 'wipe partition table') → write image → sync/eject"
 echo ""
@@ -343,9 +367,9 @@ if [ "$NO_VERIFY" -ne 1 ]; then
     log_info "Verified: ${IMG_BYTES} bytes match the image."
 fi
 
-# ── 3.5 Wi-Fi seed on the FAT boot partition (the first partition) ─────
-if [ -n "$WIFI_SSID" ]; then
-    log_section "Writing the Wi-Fi seed to the boot partition"
+# ── 3.5 Seeds on the FAT boot partition (the first partition) ──────────
+if [ -n "$WIFI_SSID" ] || [ -n "$ACCOUNT_FILE" ]; then
+    log_section "Writing the seeds to the boot partition"
     sync
     BOOT_MNT=""
     if [ "$OS" = "Darwin" ]; then
@@ -364,10 +388,16 @@ if [ -n "$WIFI_SSID" ]; then
         UNMOUNT_BOOT=(sudo umount "$BOOTPART")
     fi
     if [ -z "$BOOT_MNT" ] || [ ! -d "$BOOT_MNT" ]; then
-        log_error "Could not mount the boot partition. The image is written without Wi-Fi settings."
+        log_error "Could not mount the boot partition. The image is written without the Wi-Fi settings and the account."
     else
-        printf '%s\n' "$WIFI_SEED_TEXT" | "${WRITE[@]}" "$BOOT_MNT/wifi-seed.conf" >/dev/null
-        log_info "Wrote wifi-seed.conf (network '$WIFI_SSID')."
+        if [ -n "$WIFI_SSID" ]; then
+            printf '%s\n' "$WIFI_SEED_TEXT" | "${WRITE[@]}" "$BOOT_MNT/wifi-seed.conf" >/dev/null
+            log_info "Wrote wifi-seed.conf (network '$WIFI_SSID')."
+        fi
+        if [ -n "$ACCOUNT_FILE" ]; then
+            printf '%s\n' "$ACCOUNT_SEED_TEXT" | "${WRITE[@]}" "$BOOT_MNT/account-seed.lua" >/dev/null
+            log_info "Wrote account-seed.lua (device '$ACCOUNT_NAME')."
+        fi
         sync
         "${UNMOUNT_BOOT[@]}" >/dev/null 2>&1 || true
         [ "$OS" = "Darwin" ] || rmdir "$BOOT_MNT" 2>/dev/null || true
