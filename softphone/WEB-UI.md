@@ -122,6 +122,38 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
      Accept button, and by itself with `SOFTPHONE_AUTOANSWER=1`, with sound both ways.
      Needs the Pi.
 
+9. (**not started**) **A small OLED screen with buttons** (Adafruit 128x64 OLED Bonnet,
+   product 3531, on the Pi's 40-pin header). An alternative to task 6 for a device with
+   no HDMI display: a small program shows the phone's state and takes the buttons, and
+   the web page stays for the one-time setup (Wi-Fi and activation code need a keyboard).
+   **Facts to confirm first** (from memory of the Adafruit product, not checked here):
+   the screen is an SSD1306 on I2C (address 0x3C), the joystick and buttons A and B are
+   GPIO inputs, and the bonnet has a reset pin. Take the pin numbers from Adafruit's guide
+   for product 3531 and write them down in this file before coding. Three parts, each
+   finished before the next:
+   - **9a. The image.** Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
+     `config.txt`, the `i2c-dev` module, `i2c-tools` for debugging). *Done when:* on the
+     Pi with the bonnet, `i2cdetect -y 1` shows the screen. Needs the Pi and the bonnet.
+   - **9b. The program** (`modules/oled`, C++, `oled-ui`). Draws with a built-in font,
+     no graphics library, and reads the buttons through the kernel's GPIO character
+     device (`/dev/gpiochip0`, libgpiod or the ioctl directly). It uses the same local
+     interface as the page: the events from `GET /events` and the commands to
+     `POST /command` of `web-bridge` on 127.0.0.1, so the SIP client and the bridge do
+     not change. Views: Ready (peer name, joystick up and down to choose, press to call),
+     Calling, In a call (B hangs up), and Incoming (the caller's name, A accepts, B
+     declines, with the same one-second guard against a press already on its way).
+     Setup states (Wi-Fi, activation needed) show a line such as "Set up: open the page".
+     The drawing and the view logic are pure functions with unit tests; a fake SSE server
+     and fake buttons test the rest in the container, with no hardware. *Done when:* the
+     tests pass and a frame can be written to a file for a look on the Mac.
+   - **9c. On the Pi.** A systemd service starts `oled-ui` after the bridge. A device with
+     the bonnet sets `SOFTPHONE_AUTOANSWER=0` (the OLED is not a display that
+     `softphone-run` can detect); the image sets it when the service is enabled. *Done when:*
+     a call from the Cisco phone shows the caller and is accepted with button A, and a
+     call is placed with the joystick, with sound both ways. Needs the Pi and the bonnet.
+   Not in this task: showing the activation code or Wi-Fi password entry on the OLED, the
+   speaker or microphone (a USB headset is still used), a power button.
+
 Not in this task: video, the wheel hardware (input is keyboard events for now),
 TLS for remote use, the ESP32 version.
 
