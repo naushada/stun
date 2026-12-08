@@ -233,6 +233,29 @@ application load; if that happens, §5.
   added by hand to `/etc/kamailio/kamailio.cfg`.
 - Registered users: `sudo kamctl ul show`.
 
+### Where the SIP password lives, and what goes over the wire
+
+The same user and password are stored on the device and on the VPS
+(`kamctl add`). On the wire SIP uses **digest**: Kamailio sends a nonce, the
+device answers with a hash of user, password and nonce; the password itself is
+never sent.
+
+| Place | How it is held | Who can read it |
+|---|---|---|
+| Mac client | Environment variable `SIP_PASSWORD` (typed with `read -rs`), nothing on disk | Same user and root; not on the command line |
+| Pi client | `/var/lib/softphone/account.lua`, mode 600; a random 24-character password made by the enrolment service (not a hash) | Root on the Pi |
+| Cisco phone | `SEP002155D6AB60.cnf.xml` in `/private/tftpboot`, mode 644, **plain text**, fetched by plain TFTP at every boot | **Anyone on the LAN** (TFTP has no login) |
+| VPS | `subscriber` table, a hash (`ha1`) that depends on the domain: a copy of the row under another domain does not work, add the account again | Root and the database user |
+| Enrolled Pi, first time | The server sends the password **once** over HTTPS | Safe only if the device checks the server certificate (**not yet checked**) |
+
+SIP on port 5080 is not encrypted: addresses, the digest and the media can be
+seen on the path. A short password can be guessed offline from a captured
+digest; use random ones.
+
+To reduce the Cisco exposure: a random password on its account (`kamctl
+passwd`, then re-run `install-config.sh`), and tftpd off except at phone start
+(`sudo launchctl unload -w /System/Library/LaunchDaemons/tftp.plist`).
+
 ## 9. Diagnosing
 
 Capture on the **VPS**, never on the Mac (the phone is behind a switch):
@@ -341,6 +364,26 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
+- **Call from the Cisco to the Pi gets `403` (2026-12-08, cause not yet confirmed).**
+  The phone dialled `sip:00000000cbc8edf5@217.217.253.235` from the directory
+  entry (the `Telephone` value is the bare user name; the phone adds the domain)
+  and Kamailio answered `403` at once, with no `407`. The Pi's account is under
+  `in-media.duckdns.org`, the phone's under the IP, and `scripts/setup-kamailio-phase-a.sh`
+  sends `403` when the From domain is not the server IP. Needed from the VPS:
+  `sudo grep -nE "403|404|use_domain|alias|myself" /etc/kamailio/kamailio.cfg`
+  and the Kamailio log around the attempt. If the domain is the cause, either add
+  the Pi's account under the IP (`kamctl add 00000000cbc8edf5@217.217.253.235
+  '<password>'`, password from `/var/lib/softphone/account.lua` on the Pi, then
+  start the client with `SIP_SERVER=217.217.253.235:5080`), or make Kamailio treat
+  both names as one domain.
+- **The Raspberry Pi image on the SD card has no `softphone.service`.** It was
+  built before the boot-service change (`6e075ee`); only `softphone-wifi-seed.service`
+  is there. Start the client by hand (`docs/rpi-verification.md` §3, with
+  `AUDIO_DEVICE=default`; the USB headset is card 1 and the default) until the
+  image is rebuilt and flashed. Incoming calls are answered by the client itself;
+  the control commands are only `CALL`, `HANGUP`, `QUIT` and `ACCOUNT`.
+- Check that the enrolment client verifies the server certificate (the
+  password crosses the wire once there).
 - A **live** list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (task 1 done with a hand-made list; tasks 2 to 5 open).
 - Calling **from** the phone needs a numeric account to dial; DTMF is untested.
 - **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
