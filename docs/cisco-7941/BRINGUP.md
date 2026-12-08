@@ -24,7 +24,7 @@ a day.
 |---|---|
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
 | `DIRECTORY.md` | Task: a directory of registered users on the phone (not started). |
-| `install-config.sh` | Puts the config on the TFTP server with the real account filled in (asks for the password). |
+| `install-config.sh` | Puts the config on the TFTP server with the real account and the Mac's address (for the directory) filled in; asks for the password. |
 | `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
 | `BRINGUP.md` | This page. |
@@ -81,6 +81,7 @@ The phone needs its TFTP server on every start. The router cannot give it one
 | REGISTER to `217.217.253.235:5060`, no answer | Kamailio listens on **5080**, not 5060 | `sipPort` and the line `port` set to 5080 |
 | `401` sent, phone never answered it | The phone's `Via` has no `rport`, so Kamailio replied to port 5080 at the NAT's address, where nothing is mapped | `force_rport();` in `request_route` (on the VPS by hand, and now in `scripts/setup-kamailio-phase-a.sh`) |
 | Still no answer to the `401` over UDP | The reply did not reach the phone through the home router's NAT | TCP: `transportLayerProtocol` **4** |
+| Registers as `Yahaya%20Ahmed`, `401` twice | The line's `<name>` is the **SIP user** in the REGISTER address, not a display name. A full name with a space there made the address differ from the login (`authName`). | `<name>` is the user (`yahaya`); the full name goes in `<displayName>` and `<featureLabel>` (§6) |
 | Account not found for the realm | The phone puts the server's **IP** in its URIs (`<user>@217.217.253.235`), so the realm is the IP, not the name | An account for the IP domain, or move the phone to the name (open item) |
 
 Dead ends, so nobody tries them again:
@@ -141,7 +142,7 @@ Configuration**, **IPv4 Configuration**: **Alternate TFTP** = Yes,
 **TFTP Server 1** = the Mac's address. `*` types a dot. Validate, Save. Restart
 with Settings, `**#**`. `**#` again locks it. The menu locks again on restart.
 
-The Mac's address must not change: give its adapter a fixed lease in the router
+The Mac's address must not change (it did, overnight, from `192.168.1.4` to `.3`, and the phone then asked a machine that was gone): give its adapter a fixed lease in the router
 (LAN, DHCP, MAC-Based Assignment), or the phone asks a machine that is gone.
 A longer-term home for the files is a machine that is always on (the Pi).
 
@@ -172,6 +173,22 @@ on the bottom line of the screen.
 | line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
 | codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
 | time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. With the IP it showed the right date and time (checked 2026-12-07). `sntp 162.159.200.1` from the LAN answers. |
+
+The line block (`sipLines`) has five name fields that look alike:
+
+| Field | Controls | Example |
+|---|---|---|
+| `<name>` | The SIP user in the REGISTER address (`sip:<name>@domain`). No spaces. Must match the account. | `yahaya` |
+| `<authName>` | The login user for digest authentication | `yahaya` |
+| `<displayName>` | The caller name others see | `Yahaya Ahmed` |
+| `<featureLabel>` | The label on the phone's line | `Yahaya Ahmed` |
+| `<contact>` | The contact address | `yahaya` |
+
+Found when a full name in `<name>` made the phone register as `Yahaya%20Ahmed`: the
+phone's log showed the address, and Kamailio answered `401` after the second
+attempt. The phone's own log is where to read what it sends (§9). Registered
+after the change: `REGISTER`, `401`, `REGISTER` with credentials, `200 OK`,
+`fullyregistered value=true`.
 
 ## 7. Factory reset (when the phone holds someone else's config)
 

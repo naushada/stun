@@ -136,6 +136,7 @@
     <backgroundImage></backgroundImage>
     <callLogBlfEnabled>2</callLogBlfEnabled>
   </commonProfile>
+  <directoryURL>http://DIRECTORY_HOST:8080/directory.xml</directoryURL>
   <transportLayerProtocol>4</transportLayerProtocol>
   <certHash></certHash>
   <encrConfig>false</encrConfig>

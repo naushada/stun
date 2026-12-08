@@ -1,6 +1,6 @@
 # Directory on the Cisco phone
 
-Status: **task written 2026-12-07, not started.** Context: [BRINGUP.md](BRINGUP.md).
+Status: **task 1 under way (2026-12-08).** The phone accepts the config element and fetches the file; what it shows is not yet checked. Context: [BRINGUP.md](BRINGUP.md).
 
 ## 1. Goal
 
@@ -40,9 +40,14 @@ VPS: kamctl ul show --> peers.txt --> new endpoint --> Cisco XML --HTTP--> phone
 
 Each is finished, tested and committed before the next starts.
 
-1. (**not started**) **Hand-made directory.** Write one static XML file with two entries, serve
+1. (**started**) **Hand-made directory.** Write one static XML file with two entries, serve
    it from the Mac over HTTP, put the address in the config (installed with
    `install-config.sh`), restart the phone.
+   *So far (2026-12-08):* `<directoryURL>` as a direct child of `<device>`, after
+   `</commonProfile>`, is accepted (the phone logs `DirectoryUrl http://…`) and the
+   phone fetched `GET /directory.xml?locale=English_United_States&name=SEP002155D6AB60`
+   (answered `200`, `text/xml`). The address in the config is a placeholder that
+   `install-config.sh` fills with the Mac's address.
    *Done when:* the Directories button shows the two names, the phone's log shows
    the fetch, and the config element and the XML that worked are written in
    [BRINGUP.md](BRINGUP.md).

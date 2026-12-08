@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-made directory for task 1 of DIRECTORY.md: two entries, served over HTTP. -->
+<CiscoIPPhoneDirectory>
+  <Title>Registered users</Title>
+  <Prompt>Select a user to call</Prompt>
+  <DirectoryEntry>
+    <Name>alice</Name>
+    <Telephone>alice</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>bob</Name>
+    <Telephone>bob</Telephone>
+  </DirectoryEntry>
+</CiscoIPPhoneDirectory>
