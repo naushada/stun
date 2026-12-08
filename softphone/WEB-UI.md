@@ -73,7 +73,8 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    nobody logged in.
    Chosen with `SOFTPHONE_ACTION=web`; `serve` stays the default because the client
    in control mode answers an incoming call with 486. **Open:** the web screen needs
-   incoming calls (a call is answered from the page) before `web` can be the default.
+   incoming calls (a call is answered from the page) before `web` can be the default:
+   task 8.
 6. (**not started**) **A browser on the Pi's own display** (only if the Pi's display is wanted).
    Add `meta-webkit` and the graphics stack to the build, run Cog (WPE WebKit)
    full screen as a systemd service on HDMI or DSI, and **measure** memory and
@@ -83,6 +84,45 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
 7. (**not started**) **Retire the Java screen** (only after steps 1 to 5 hold, and 6 if wanted).
    Remove the JavaFX parts, `softphone/try`, the relay and the native Mac bundle,
    or keep what is still useful. Update [remote-ui](../docs/remote-ui.md).
+
+8. (**not started**) **Incoming calls in control mode.** Today the client in control
+   mode refuses an incoming call with `486 Busy Here` (SPEC.md section 4), so a
+   device in `web` mode cannot be called, and `serve` (which auto-answers) takes no
+   commands. This task lets one client do both, and is what makes `web` fit to be
+   the boot default. It can be done before 6 and 7 (7 should not start without it,
+   since the Java screen has the same gap). Three parts, each finished and
+   committed before the next:
+   - **8a. The client and the protocol** (`modules/sip/client`, SPEC.md section 4).
+     A new event `INCOMING <sip-uri> [name]` (not `RINGING`, which means "the peer
+     we called is ringing"), and the commands `ANSWER` and `DECLINE` (`DECLINE`
+     answers `486`; `HANGUP` ends a call that is up). An incoming call that is not
+     answered within a limit (30 s) ends with `ENDED not answered`. A second
+     incoming call during a call, or while one is ringing, still gets `486`, and the
+     caller is never named in a log line that holds a login. A setting
+     `auto_answer` in the Lua config (or `-a serve` as now) answers at once, for a
+     device with no screen. `CONNECTED` and `ENDED <reason>` follow as for an
+     outgoing call. Update the tables in SPEC.md section 4 and the line
+     "Incoming calls are refused with 486".
+     *Done when:* tests with a fake caller show `INCOMING`, then `ANSWER` gives a
+     call with media, `DECLINE` gives `486`, a timeout gives `ENDED`, and
+     `auto_answer` needs no command. The existing control-mode tests still pass.
+   - **8b. The bridge and the page.** `ANSWER` and `DECLINE` become allowed commands
+     from the browser. `INCOMING` is forwarded to the page and kept for a browser
+     that connects late. The page shows who is calling, with **Accept** and
+     **Decline** (Enter and Escape on the keyboard), then **Disconnect** during the
+     call; an unanswered call disappears when `ENDED` arrives. The caller's name
+     is shown as text only. Tests in `web_bridge_test.py` with the stand-in client,
+     one for each new command and for a late browser.
+     *Done when:* the stand-in client rings the page, and Accept, Decline and a
+     missed call each end up in the right state.
+   - **8c. The boot default.** `softphone-run` uses `auto_answer` when no screen is
+     attached (`SOFTPHONE_AUTOANSWER=1`, the default for a device with no display)
+     and the Accept button when there is one. Then `SOFTPHONE_ACTION=web` is
+     the default in `softphone.env`, `serve` stays for a device with no page, and
+     the README and `yocto/README.md` say so.
+     *Done when:* on a Pi, a call from the Cisco phone is answered by the page's
+     Accept button, and by itself with `SOFTPHONE_AUTOANSWER=1`, with sound both ways.
+     Needs the Pi.
 
 Not in this task: video, the wheel hardware (input is keyboard events for now),
 TLS for remote use, the ESP32 version.
