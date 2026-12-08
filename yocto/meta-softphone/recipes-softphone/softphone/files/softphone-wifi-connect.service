@@ -5,6 +5,7 @@ Wants=wpa_supplicant@wlan0.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=/etc/softphone/softphone.env
 ExecStart=/usr/libexec/softphone-wifi-connect
 # Failing here must not hold anything back: the wired network may be enough.
 SuccessExitStatus=0 1

@@ -1,0 +1,98 @@
+#!/bin/sh
+# Test softphone-run (the boot script of the device image) with stand-in programs.
+# Run it in a container: it only needs a POSIX shell, od, head and tr.
+#   podman run --rm -v "$PWD":/repo:ro sofia:latest sh /repo/scripts/test-softphone-run.sh
+script=$(dirname "$0")/../yocto/meta-softphone/recipes-softphone/softphone/files/softphone-run
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin" "$work/state" "$work/share" "$work/stubs"
+failures=0
+check() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi; }
+
+# stand-ins: each writes what it was given, one word per line, to $work/<name>.args
+for prog in web-bridge sip-client wifi-helper; do
+    cat >"$work/bin/$prog" <<STUB
+#!/bin/sh
+for a in "\$@"; do echo "\$a"; done >"$work/$prog.args"
+echo "\${WEB_BRIDGE_TOKEN:-}" >"$work/$prog.token"
+STUB
+    chmod +x "$work/bin/$prog"
+done
+cat >"$work/stubs/nslookup" <<STUB
+#!/bin/sh
+echo "\$1" >>"$work/nslookup.log"
+STUB
+chmod +x "$work/stubs/nslookup"
+
+run() {  # run <env assignments...> -- <arguments>
+    rm -f "$work"/*.args "$work"/*.token "$work/nslookup.log"
+    env -i PATH="$work/stubs:$PATH" SOFTPHONE_BIN="$work/bin" SOFTPHONE_SHARE="$work/share" \
+        SOFTPHONE_STATE="$work/state" SOFTPHONE_RUN="$work/run" SIP_SERVER=sip.example.test:5080 "$@" 2>/dev/null
+}
+
+# serve (the default): the name is waited for, then the client answers calls
+run sh "$script"
+[ "$(cat "$work/sip-client.args" | tr '\n' ' ')" = "-c $work/share/config/sip-serve.lua -a serve " ]
+check $? "serve: the client is started in serve mode"
+[ "$(cat "$work/nslookup.log")" = sip.example.test ]
+check $? "serve: the name is looked up without the port"
+[ ! -e "$work/web-bridge.args" ]
+check $? "serve: no web page"
+
+# control
+run SOFTPHONE_ACTION=control sh "$script"
+[ "$(cat "$work/sip-client.args" | tr '\n' ' ')" = "-c $work/share/config/sip-device.lua -a control " ] && [ -p "$work/run/commands" ]
+check $? "control: the client takes commands from a FIFO"
+
+# web, local: the page is served at once; the bridge starts this script as the client
+run SOFTPHONE_ACTION=web SOFTPHONE_ENROL=https://enrol.example.test sh "$script"
+expected="-b
+127.0.0.1
+-p
+8080
+-d
+$work/share/web
+-w
+$work/bin/wifi-helper
+-E
+https://enrol.example.test
+--
+$script
+client"
+[ "$(cat "$work/web-bridge.args")" = "$expected" ]
+check $? "web: web-bridge gets the address, the page, the helper, the enrolment server and the client step"
+[ ! -e "$work/nslookup.log" ]
+check $? "web: the page does not wait for the network"
+[ "$(cat "$work/web-bridge.token")" = "" ] && [ ! -e "$work/state/web-token" ]
+check $? "web: no token on a local address"
+
+# web without an enrolment server, on another port
+run SOFTPHONE_ACTION=web SOFTPHONE_WEB_PORT=9000 sh "$script"
+grep -q '^9000$' "$work/web-bridge.args" && ! grep -q '^-E$' "$work/web-bridge.args"
+check $? "web: another port, and no -E without an enrolment server"
+
+# web on all addresses: a token, made once, owner only, given in the environment and not on the command line
+run SOFTPHONE_ACTION=web SOFTPHONE_WEB_ADDRESS=0.0.0.0 sh "$script"
+token=$(cat "$work/state/web-token")
+[ "${#token}" = 48 ] && [ "$(cat "$work/web-bridge.token")" = "$token" ] && ! grep -q "$token" "$work/web-bridge.args"
+check $? "web: another address gets a 48-digit token, in the environment only"
+[ "$(stat -c %a "$work/state/web-token")" = 600 ]
+check $? "web: the token file is owner only"
+run SOFTPHONE_ACTION=web SOFTPHONE_WEB_ADDRESS=0.0.0.0 sh "$script"
+[ "$(cat "$work/web-bridge.token")" = "$token" ]
+check $? "web: the token is kept between starts"
+
+# the client step, started by the bridge: wait for the name, then the client in control mode on the bridge's pipes
+run SOFTPHONE_ACTION=web sh "$script" client
+[ "$(cat "$work/nslookup.log")" = sip.example.test ] &&
+    [ "$(cat "$work/sip-client.args" | tr '\n' ' ')" = "-c $work/share/config/sip-device.lua -a control " ]
+check $? "client step: the name is waited for, then the client is started"
+
+# the boot Wi-Fi step stays out of the way in web mode
+connect=$(dirname "$script")/softphone-wifi-connect
+mkdir -p "$work/state2"
+SOFTPHONE_ACTION=web sh "$connect"
+check $? "wifi-connect: does nothing in web mode"
+
+echo "failures: $failures"
+[ "$failures" = 0 ]

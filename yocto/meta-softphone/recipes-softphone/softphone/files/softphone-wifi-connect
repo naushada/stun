@@ -1,6 +1,8 @@
 #!/bin/sh
 # Join the saved Wi-Fi network at boot, with no screen: the same step the screen
 # takes at its start (USE_SAVED). Does nothing if no network was saved.
+# In web mode the page does this (web-bridge -w), with its own Wi-Fi screen.
+[ "${SOFTPHONE_ACTION:-}" = web ] && exit 0
 [ -f /var/lib/softphone/wifi.lua ] || exit 0
 n=0
 until [ -S /run/wpa_supplicant/wlan0 ]; do

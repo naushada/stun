@@ -67,10 +67,13 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    reach a log.
    *Done when:* a fresh Pi joins a 2.4 GHz network from the page and the saved
    network is used after a reboot.
-5. (**not started**) **Start at boot.** `softphone.service` runs the bridge (which starts the
+5. (**built**, script tested in the container; not tried on a Pi) **Start at boot.** `softphone.service` runs the bridge (which starts the
    client) so the client and the web server come up together.
    *Done when:* after power-on the page is served and the Pi is registered, with
    nobody logged in.
+   Chosen with `SOFTPHONE_ACTION=web`; `serve` stays the default because the client
+   in control mode answers an incoming call with 486. **Open:** the web screen needs
+   incoming calls (a call is answered from the page) before `web` can be the default.
 6. (**not started**) **A browser on the Pi's own display** (only if the Pi's display is wanted).
    Add `meta-webkit` and the graphics stack to the build, run Cog (WPE WebKit)
    full screen as a systemd service on HDMI or DSI, and **measure** memory and

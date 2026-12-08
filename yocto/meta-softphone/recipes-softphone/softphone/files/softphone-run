@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the SIP client for a device with no screen attached.
+# Start the softphone for a device, from softphone.service.
 #
 # - Waits until the SIP server's name resolves: the client tries once and then
 #   waits for a long time when the name does not resolve (no network at boot).
@@ -14,20 +14,64 @@
 #   itself. It needs no commands, so stdin is /dev/null.
 # - control: takes commands (a screen or a remote UI drives it) but answers an
 #   incoming call with 486.
-# With a saved login (/var/lib/softphone/account.lua) it registers by itself.
-# Without one it stops with a message: nothing enrols a device without a screen
-# yet, and systemd retries every few seconds.
-host=${SIP_SERVER%:*}
-echo "waiting for the name $host to resolve"
-until nslookup "$host" >/dev/null 2>&1; do sleep 3; done
-echo "starting the SIP client for $SIP_SERVER"
+# - web: the screen is a web page (modules/web, softphone/WEB-UI.md): web-bridge
+#   serves it and starts the client in control mode itself, so it also answers
+#   an incoming call with 486. The page is up at once, with no network: it shows
+#   the Wi-Fi screen and the activation code, and the client waits for the name
+#   (the "client" step below) while the bridge already serves.
+# With a saved login (/var/lib/softphone/account.lua) the client registers by itself.
+#
+# The paths can be moved for a test (scripts/test-softphone-run.sh).
+bin=${SOFTPHONE_BIN:-/usr/bin}
+share=${SOFTPHONE_SHARE:-/usr/share/stun}
+state=${SOFTPHONE_STATE:-/var/lib/softphone}
+run=${SOFTPHONE_RUN:-/run/softphone}
 
-action=${SOFTPHONE_ACTION:-serve}
-if [ "$action" = serve ]; then
-    exec /usr/bin/sip-client -c /usr/share/stun/config/sip-serve.lua -a serve </dev/null >/dev/null
+wait_for_name() {
+    host=${SIP_SERVER%:*}
+    echo "waiting for the name $host to resolve"
+    until nslookup "$host" >/dev/null 2>&1; do sleep 3; done
+    echo "starting the SIP client for $SIP_SERVER"
+}
+
+# Started by web-bridge, with its pipes as stdin and stdout.
+if [ "${1:-}" = client ]; then
+    wait_for_name
+    exec "$bin/sip-client" -c "$share/config/sip-device.lua" -a control
 fi
 
-fifo=/run/softphone/commands
-mkdir -p /run/softphone
+action=${SOFTPHONE_ACTION:-serve}
+
+if [ "$action" = web ]; then
+    address=${SOFTPHONE_WEB_ADDRESS:-127.0.0.1}
+    port=${SOFTPHONE_WEB_PORT:-8080}
+    case "$address" in
+    127.* | ::1 | localhost) ;;
+    *)
+        # Another address needs a token (the bridge refuses to start without one).
+        # It is made once and kept, owner only; give it to the browser as
+        # http://device:8080/#token=...
+        token_file=$state/web-token
+        if [ ! -s "$token_file" ]; then
+            (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$token_file")
+        fi
+        WEB_BRIDGE_TOKEN=$(cat "$token_file")
+        export WEB_BRIDGE_TOKEN
+        ;;
+    esac
+    set -- -b "$address" -p "$port" -d "$share/web" -w "$bin/wifi-helper"
+    [ -n "${SOFTPHONE_ENROL:-}" ] && set -- "$@" -E "$SOFTPHONE_ENROL"
+    echo "serving the softphone page on $address:$port"
+    exec "$bin/web-bridge" "$@" -- "$0" client
+fi
+
+wait_for_name
+
+if [ "$action" = serve ]; then
+    exec "$bin/sip-client" -c "$share/config/sip-serve.lua" -a serve </dev/null >/dev/null
+fi
+
+fifo=$run/commands
+mkdir -p "$run"
 [ -p "$fifo" ] || mkfifo -m 600 "$fifo" || exit 1
-exec /usr/bin/sip-client -c /usr/share/stun/config/sip-device.lua -a control 0<>"$fifo" >/dev/null
+exec "$bin/sip-client" -c "$share/config/sip-device.lua" -a control 0<>"$fifo" >/dev/null

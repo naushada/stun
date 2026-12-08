@@ -103,7 +103,16 @@ of `WifiFlow.java`.
 
 ## Not done
 
-- **Starting it at boot** and **a kiosk browser on the Pi**: not written.
+- **A kiosk browser on the Pi**: not written.
+- **At boot:** `SOFTPHONE_ACTION=web` in `/etc/softphone/softphone.env` makes
+  `softphone.service` run the bridge (`softphone-run`, tested by
+  `scripts/test-softphone-run.sh`). The page is served on `SOFTPHONE_WEB_ADDRESS:SOFTPHONE_WEB_PORT`
+  (127.0.0.1:8080), at once and with no network; the client is started by the bridge
+  and waits for the SIP server's name itself. `SOFTPHONE_ENROL=https://...` turns on
+  the activation code screen. Another address than 127.0.0.1 gets a token, made at
+  the first start in `/var/lib/softphone/web-token`: open `http://device:8080/#token=...`.
+  In this mode the device cannot answer an incoming call (the client is in control
+  mode); `serve`, the default, can. Not tried on a Pi.
 - Same-origin only: the browser must open the page from the bridge itself.
 
 ## Tests

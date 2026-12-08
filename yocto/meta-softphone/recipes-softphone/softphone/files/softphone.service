@@ -1,7 +1,8 @@
 [Unit]
 Description=Softphone SIP client
-After=network-online.target
-Wants=network-online.target
+# Not "Wants=network-online.target": in web mode the page must be up before there
+# is a network (it asks for the Wi-Fi). softphone-run waits for the name itself.
+After=network.target network-online.target
 
 [Service]
 EnvironmentFile=/etc/softphone/softphone.env
