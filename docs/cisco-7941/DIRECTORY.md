@@ -1,6 +1,6 @@
 # Directory on the Cisco phone
 
-Status: **tasks 1 and 2 done (2026-12-08):** the phone shows a hand-made list under the Directories button, and an entry dials. Next: task 3, generating the list from the registered users. Context: [BRINGUP.md](BRINGUP.md).
+Status: **tasks 1 to 3 done (2026-12-08):** the phone shows a hand-made list under the Directories button, an entry dials, and `server/peerlist/ciscodir.py` turns the peer list into that list. Next: task 4, serving it. Context: [BRINGUP.md](BRINGUP.md).
 
 ## 1. Goal
 
@@ -77,11 +77,28 @@ Each is finished, tested and committed before the next starts.
    directory: the server accepts the IP as a call domain, the callee runs in
    `serve` mode, and the callee's account exists (see [BRINGUP.md](BRINGUP.md) §8
    and §6). A name with letters dials as well as digits.
-3. (**not started**) **Generate the XML from `peers.txt`.** A small program turns the list
+3. (**done**) **Generate the XML from `peers.txt`.** A small program turns the list
    into the XML, one entry per registered user, leaving the phone itself out.
    Tests first, with sample lists (none, one, special characters in a name).
    *Done when:* the output matches the list and bad input gives an empty
    directory, not an error page.
+   *Result:* [`server/peerlist/ciscodir.py`](../../server/peerlist/ciscodir.py), tested by
+   `test_ciscodir.py` (24 tests, run with `podman build server/peerlist`, together
+   with the 12 of the peer list). `ciscodir.py --in peers.txt --out users.xml
+   [--exclude USER]` writes a `CiscoIPPhoneDirectory`:
+   - `Name` is the name in the list (a device name, else the user); `Telephone` is
+     the bare user name, which the phone dials under its own domain (task 2).
+     No address or port is published.
+   - Names are cleaned: control characters dropped, XML escaped, cut at 32
+     characters; non-ASCII stays (UTF-8). The order of the list is kept, each user
+     once, the phone's own user left out with `--exclude`.
+   - Bad lines are skipped; an error page, binary data, a missing or undecodable
+     file give a well-formed directory with no entries (the command exits 1 for a
+     missing or unreadable file, and the old list is replaced, so no stale names).
+   - At most **32 entries** (`LIMIT`) and 32 characters per name (`NAME_LIMIT`).
+     These come from the size of a Cisco XML object page and are **not verified on
+     this phone**: task 4 should test a list longer than one page.
+   - Written in one step (temporary file, then rename), mode 644, like `peers.txt`.
 4. (**not started**) **Serve it.** An endpoint next to the peer list with the access rule
    task 1 found out, and no way to read anything else.
    *Done when:* the phone shows the live list, a user appears within about 20 s

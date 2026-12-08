@@ -132,6 +132,21 @@ SOFTPHONE_SELF=sip:alice@VPS_IP:5080   # leaves yourself out
 - To stop: `sudo docker compose down` and
   `sudo systemctl disable --now softphone-peers.timer`.
 
+## Directory for a Cisco phone
+
+`ciscodir.py` turns `peers.txt` into the XML directory a Cisco 7900-series phone
+shows under its Directories button ([the phone's notes](../../docs/cisco-7941/DIRECTORY.md)):
+
+```bash
+python3 ciscodir.py --in /var/lib/softphone-peers/peers.txt \
+                    --out /var/lib/softphone-peers/users.xml --exclude yahaya
+```
+
+One entry per registered user, the phone's own user left out. It publishes user
+names only, never addresses. Bad or missing input gives an empty directory (exit
+code 1 for a missing file), never an error page. Serving it, and the access rule,
+are not set up yet.
+
 ## Test
 
 ```bash
