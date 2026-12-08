@@ -9,13 +9,23 @@
 # - Its stdout is not kept: events on it include a login (DEVICE line). The log
 #   goes to stderr or syslog, as chosen in /etc/softphone/softphone.env.
 #
-# With a saved login (/var/lib/softphone/account.lua) it registers by itself and
-# retries when the server cannot be reached. Without one it waits for a login:
-# nothing enrols a device without a screen yet.
+# SOFTPHONE_ACTION (softphone.env) chooses the mode:
+# - serve (default): registers with the saved login and answers incoming calls by
+#   itself. It needs no commands, so stdin is /dev/null.
+# - control: takes commands (a screen or a remote UI drives it) but answers an
+#   incoming call with 486.
+# With a saved login (/var/lib/softphone/account.lua) it registers by itself.
+# Without one it stops with a message: nothing enrols a device without a screen
+# yet, and systemd retries every few seconds.
 host=${SIP_SERVER%:*}
 echo "waiting for the name $host to resolve"
 until nslookup "$host" >/dev/null 2>&1; do sleep 3; done
 echo "starting the SIP client for $SIP_SERVER"
+
+action=${SOFTPHONE_ACTION:-serve}
+if [ "$action" = serve ]; then
+    exec /usr/bin/sip-client -c /usr/share/stun/config/sip-serve.lua -a serve </dev/null >/dev/null
+fi
 
 fifo=/run/softphone/commands
 mkdir -p /run/softphone

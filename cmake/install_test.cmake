@@ -18,6 +18,7 @@ set(expected
     bin/wifi-helper
     share/stun/config/sip-prod.lua
     share/stun/config/sip-device.lua
+    share/stun/config/sip-serve.lua
     share/stun/config/turn-prod.lua
     share/stun/web/index.html)
 file(GLOB_RECURSE installed RELATIVE "${prefix}" "${prefix}/*")

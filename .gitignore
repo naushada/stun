@@ -19,6 +19,8 @@
 *.pcap
 *.pcapng
 *.env
+# The image's settings file holds no secrets and the recipe needs it.
+!yocto/meta-softphone/recipes-softphone/softphone/files/softphone.env
 
 # Yocto build output
 /yocto/build/

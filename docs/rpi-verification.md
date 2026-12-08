@@ -92,7 +92,7 @@ does all this with a list and a password prompt, also from the Mac
 
 ## 6. Starting at boot
 
-The image has `softphone.service` (runs the client unattended, waits for the
+The image has `softphone.service` (runs the client unattended in **serve** mode: registers with the saved login and answers incoming calls; `SOFTPHONE_ACTION=control` in `/etc/softphone/softphone.env` gives the command mode instead; waits for the
 server name to resolve, restarts if it ends) and `softphone-wifi-connect.service`
 (joins the saved network), and keeps a 50 MB journal across reboots:
 `journalctl -u softphone`. Not yet tested: see the results.

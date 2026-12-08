@@ -49,7 +49,7 @@ add_subdirectory(modules/web)
 include(GNUInstallDirs)
 install(TARGETS softphone-launcher wifi-helper web-bridge sip-client stun-client stun-server turn-server
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES config/sip-prod.lua config/sip-device.lua config/turn-prod.lua
+install(FILES config/sip-prod.lua config/sip-device.lua config/sip-serve.lua config/turn-prod.lua
         DESTINATION ${CMAKE_INSTALL_DATADIR}/stun/config)
 install(FILES modules/web/web/index.html DESTINATION ${CMAKE_INSTALL_DATADIR}/stun/web)
 
