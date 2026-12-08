@@ -200,8 +200,9 @@ key.
 
 | Setting | Meaning |
 |---|---|
-| `SOFTPHONE_ACTION=serve` | the default: registers and answers incoming calls |
-| `SOFTPHONE_ACTION=web` | serves the web page (Wi-Fi, activation code, calls). It cannot answer incoming calls yet |
+| `SOFTPHONE_ACTION=web` | the default: serves the web page (Wi-Fi, activation code, calls, Accept and Decline for an incoming call) |
+| `SOFTPHONE_ACTION=serve` | no page: registers and answers every incoming call, takes no commands |
+| `SOFTPHONE_AUTOANSWER=1` or `0` | web: answer an incoming call at once, or let it ring until Accept. Unset: at once when no display is connected |
 | `SOFTPHONE_WEB_ADDRESS`, `SOFTPHONE_WEB_PORT` | web mode: `127.0.0.1` and `8080`. Another address needs a token in `/var/lib/softphone/web-token` |
 | `SOFTPHONE_ENROL=https://...` | web mode: the enrolment and peer list server |
 

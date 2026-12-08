@@ -38,6 +38,11 @@ return {
     speaker_device = os.getenv("SPEAKER_DEVICE"),
     call_duration_ms = number("CALL_DURATION_MS", 0), -- 0 = until the peer hangs up
 
+    -- An incoming call: answered at once (no screen to press Accept on), or it rings
+    -- until ANSWER or DECLINE, for at most this long.
+    auto_answer = os.getenv("SOFTPHONE_AUTOANSWER") == "1",
+    ring_timeout_ms = number("RING_TIMEOUT_MS", 30000),
+
     -- Logging: no per-message SIP dumps in production.
     log_hex = false,
     log_level = {

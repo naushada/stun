@@ -88,6 +88,30 @@ run SOFTPHONE_ACTION=web sh "$script" client
     [ "$(cat "$work/sip-client.args" | tr '\n' ' ')" = "-c $work/share/config/sip-device.lua -a control " ]
 check $? "client step: the name is waited for, then the client is started"
 
+# an incoming call: answered at once when no display is connected, else it rings
+cat >"$work/bin/sip-client" <<STUB
+#!/bin/sh
+echo "\${SOFTPHONE_AUTOANSWER:-unset}" >"$work/autoanswer"
+STUB
+mkdir -p "$work/drm/card0-HDMI-A-1" "$work/drm/card0-DSI-1"
+echo disconnected >"$work/drm/card0-HDMI-A-1/status"
+run SOFTPHONE_ACTION=web SOFTPHONE_DRM="$work/drm" sh "$script" client
+[ "$(cat "$work/autoanswer")" = 1 ]
+check $? "autoanswer: on by default when no display is connected"
+echo connected >"$work/drm/card0-HDMI-A-1/status"
+run SOFTPHONE_ACTION=web SOFTPHONE_DRM="$work/drm" sh "$script" client
+[ "$(cat "$work/autoanswer")" = 0 ]
+check $? "autoanswer: off by default when a display is connected"
+run SOFTPHONE_ACTION=web SOFTPHONE_DRM="$work/drm" SOFTPHONE_AUTOANSWER=1 sh "$script" client
+[ "$(cat "$work/autoanswer")" = 1 ]
+check $? "autoanswer: SOFTPHONE_AUTOANSWER=1 wins over a display"
+run SOFTPHONE_ACTION=web SOFTPHONE_DRM="$work/nothing" sh "$script" client
+[ "$(cat "$work/autoanswer")" = 1 ]
+check $? "autoanswer: no drm directory means no display"
+run SOFTPHONE_ACTION=control SOFTPHONE_DRM="$work/drm" sh "$script"
+[ "$(cat "$work/autoanswer")" = 0 ]
+check $? "autoanswer: control mode decides the same way"
+
 # the boot Wi-Fi step stays out of the way in web mode
 connect=$(dirname "$script")/softphone-wifi-connect
 mkdir -p "$work/state2"

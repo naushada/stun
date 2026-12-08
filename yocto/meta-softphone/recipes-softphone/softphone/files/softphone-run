@@ -12,13 +12,16 @@
 # SOFTPHONE_ACTION (softphone.env) chooses the mode:
 # - serve (default): registers with the saved login and answers incoming calls by
 #   itself. It needs no commands, so stdin is /dev/null.
-# - control: takes commands (a screen or a remote UI drives it) but answers an
-#   incoming call with 486.
+# - control: takes commands (a screen or a remote UI drives it). An incoming call
+#   rings (INCOMING) until ANSWER or DECLINE, or is answered at once, see below.
 # - web: the screen is a web page (modules/web, softphone/WEB-UI.md): web-bridge
-#   serves it and starts the client in control mode itself, so it also answers
-#   an incoming call with 486. The page is up at once, with no network: it shows
+#   serves it and starts the client in control mode itself; the page has Accept and
+#   Decline. The page is up at once, with no network: it shows
 #   the Wi-Fi screen and the activation code, and the client waits for the name
 #   (the "client" step below) while the bridge already serves.
+# SOFTPHONE_AUTOANSWER (control and web): 1 answers an incoming call at once, 0 lets it
+# ring until Accept. Unset: 1 when no display is connected (nobody to press Accept),
+# else 0. A display is a connected connector in /sys/class/drm.
 # With a saved login (/var/lib/softphone/account.lua) the client registers by itself.
 #
 # The paths can be moved for a test (scripts/test-softphone-run.sh).
@@ -26,6 +29,14 @@ bin=${SOFTPHONE_BIN:-/usr/bin}
 share=${SOFTPHONE_SHARE:-/usr/share/stun}
 state=${SOFTPHONE_STATE:-/var/lib/softphone}
 run=${SOFTPHONE_RUN:-/run/softphone}
+
+# 1 when no display is connected.
+auto_answer_default() {
+    for status in "${SOFTPHONE_DRM:-/sys/class/drm}"/*/status; do
+        [ -r "$status" ] && [ "$(cat "$status")" = connected ] && { echo 0; return; }
+    done
+    echo 1
+}
 
 wait_for_name() {
     host=${SIP_SERVER%:*}
@@ -36,6 +47,8 @@ wait_for_name() {
 
 # Started by web-bridge, with its pipes as stdin and stdout.
 if [ "${1:-}" = client ]; then
+    SOFTPHONE_AUTOANSWER=${SOFTPHONE_AUTOANSWER:-$(auto_answer_default)}
+    export SOFTPHONE_AUTOANSWER
     wait_for_name
     exec "$bin/sip-client" -c "$share/config/sip-device.lua" -a control
 fi
@@ -71,6 +84,8 @@ if [ "$action" = serve ]; then
     exec "$bin/sip-client" -c "$share/config/sip-serve.lua" -a serve </dev/null >/dev/null
 fi
 
+SOFTPHONE_AUTOANSWER=${SOFTPHONE_AUTOANSWER:-$(auto_answer_default)}
+export SOFTPHONE_AUTOANSWER
 fifo=$run/commands
 mkdir -p "$run"
 [ -p "$fifo" ] || mkfifo -m 600 "$fifo" || exit 1

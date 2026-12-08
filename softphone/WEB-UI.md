@@ -71,10 +71,8 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    client) so the client and the web server come up together.
    *Done when:* after power-on the page is served and the Pi is registered, with
    nobody logged in.
-   Chosen with `SOFTPHONE_ACTION=web`; `serve` stays the default because the client
-   in control mode answers an incoming call with 486. **Open:** the web screen needs
-   incoming calls (a call is answered from the page) before `web` can be the default:
-   task 8.
+   Chosen with `SOFTPHONE_ACTION=web`, now the default (task 8c); `serve` stays for a
+   device with no page.
 6. (**not started**) **A browser on the Pi's own display** (only if the Pi's display is wanted).
    Add `meta-webkit` and the graphics stack to the build, run Cog (WPE WebKit)
    full screen as a systemd service on HDMI or DSI, and **measure** memory and
@@ -115,7 +113,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
      one for each new command and for a late browser.
      *Done when:* the stand-in client rings the page, and Accept, Decline and a
      missed call each end up in the right state.
-   - **8c. The boot default.** `softphone-run` uses `auto_answer` when no screen is
+   - **8c. The boot default** (**files done and the script tested; the call on a Pi is not tried**). `softphone-run` uses `auto_answer` when no screen is
      attached (`SOFTPHONE_AUTOANSWER=1`, the default for a device with no display)
      and the Accept button when there is one. Then `SOFTPHONE_ACTION=web` is
      the default in `softphone.env`, `serve` stays for a device with no page, and

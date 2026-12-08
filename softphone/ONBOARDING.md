@@ -62,8 +62,13 @@ new code for a device that is reset or reflashed). They take the serial.
 
 ## 4. Turn on the web page (on the Pi)
 
-Until the web page is the default, set it in `/etc/softphone/softphone.env`. Keep a
-copy first:
+The web page is the default in an image built after 2026-12-08. Check:
+
+```sh
+grep -E '^SOFTPHONE_(ACTION|ENROL)' /etc/softphone/softphone.env     # web, and the server's address
+```
+
+An **older image** starts in `serve` mode; set the page by hand. Keep a copy first:
 
 ```sh
 cp -p /etc/softphone/softphone.env /etc/softphone/softphone.env.orig
@@ -73,9 +78,10 @@ systemctl restart softphone
 journalctl -u softphone -n 5 --no-pager      # "serving the softphone page on 127.0.0.1:8080"
 ```
 
-In this mode the device **cannot answer an incoming call yet**
-([WEB-UI.md](WEB-UI.md), task 8). To go back: copy `softphone.env.orig` over
-`softphone.env` and restart the service.
+An incoming call shows on the page with **Accept** and **Decline** (Enter and Escape). With
+no display connected to the Pi it is **answered at once** instead, because nobody is there to
+press Accept. Set `SOFTPHONE_AUTOANSWER=0` or `1` in `softphone.env` to choose, then restart.
+To go back to the old behaviour (answer everything, no page): `SOFTPHONE_ACTION=serve`.
 
 ## 5. Open the page from your Mac, over SSH
 
