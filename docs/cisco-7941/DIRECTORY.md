@@ -1,6 +1,6 @@
 # Directory on the Cisco phone
 
-Status: **task 1 under way (2026-12-08).** The phone accepts the config element and fetches the file; what it shows is not yet checked. Context: [BRINGUP.md](BRINGUP.md).
+Status: **task 1 done (2026-12-08):** the phone shows a hand-made list under the Directories button. Next: task 2, dialling from an entry. Context: [BRINGUP.md](BRINGUP.md).
 
 ## 1. Goal
 
@@ -40,17 +40,32 @@ VPS: kamctl ul show --> peers.txt --> new endpoint --> Cisco XML --HTTP--> phone
 
 Each is finished, tested and committed before the next starts.
 
-1. (**started**) **Hand-made directory.** Write one static XML file with two entries, serve
-   it from the Mac over HTTP, put the address in the config (installed with
-   `install-config.sh`), restart the phone.
-   *So far (2026-12-08):* `<directoryURL>` as a direct child of `<device>`, after
-   `</commonProfile>`, is accepted (the phone logs `DirectoryUrl http://…`) and the
-   phone fetched `GET /directory.xml?locale=English_United_States&name=SEP002155D6AB60`
-   (answered `200`, `text/xml`). The address in the config is a placeholder that
-   `install-config.sh` fills with the Mac's address.
-   *Done when:* the Directories button shows the two names, the phone's log shows
-   the fetch, and the config element and the XML that worked are written in
+1. (**done**) **Hand-made directory.** Write static XML, serve it from the Mac over HTTP,
+   put the address in the config (installed with `install-config.sh`), restart
+   the phone.
+   *Done when:* the Directories button shows the names, the phone's log shows the
+   fetch, and the config element and the XML that worked are written in
    [BRINGUP.md](BRINGUP.md).
+   *Found (2026-12-08):*
+   - The element is `<directoryURL>`, a direct child of `<device>`, after
+     `</commonProfile>`. The phone logs `DirectoryUrl http://…` at start.
+   - It must return a **`CiscoIPPhoneMenu`**, not a directory. The first try
+     returned a `CiscoIPPhoneDirectory` there: the phone fetched and parsed it
+     with no error and showed nothing. The Directories button then listed only
+     Missed, Received and Placed Calls.
+   - With a menu (`directory-sample.xml`, one `MenuItem` "Registered users"
+     whose `URL` is `users.xml`) the phone adds it as **item 4** of the
+     Directories menu (press `4`). Selecting it fetches `users.xml`, a
+     `CiscoIPPhoneDirectory` (`users-sample.xml`: `Name` and `Telephone` per
+     entry), and shows the names.
+   - Plain HTTP, no login, `Content-Type: text/xml`. The phone asks for the menu
+     as `GET /directory.xml?locale=English_United_States&name=SEP<MAC>`, and for
+     the page without a query. The files are fetched each time the button is
+     pressed, so a change needs no restart.
+   - Python's `http.server` sends `.xml` as `application/xml`; the trial used a
+     small handler that sends `text/xml` (see [BRINGUP.md](BRINGUP.md) §6).
+   - The list shown is only what the file holds. The phone does not know who is
+     registered.
 2. (**not started**) **Dial from an entry.** Pick an entry on the phone and call it
    (`alice`, then a numeric account if a name will not dial).
    *Done when:* the phone rings the other client with audio, and what the

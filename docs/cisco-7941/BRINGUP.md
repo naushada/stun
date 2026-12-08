@@ -23,7 +23,8 @@ a day.
 | File | What it is |
 |---|---|
 | `SEP002155D6AB60.cnf.xml` | The phone's config. The user and password are placeholders (`SIP_USER`, `SIP_PASSWORD`). Never commit real ones. |
-| `DIRECTORY.md` | Task: a directory of registered users on the phone (not started). |
+| `DIRECTORY.md` | Task: a directory of registered users on the phone (task 1 done). |
+| `directory-sample.xml`, `users-sample.xml` | The menu and the list the phone shows under Directories (hand-made, task 1). |
 | `install-config.sh` | Puts the config on the TFTP server with the real account and the Mac's address (for the directory) filled in; asks for the password. |
 | `firmware/` | Cisco 9.2(1) SIP firmware for the 7941G/7961G and its checksums. |
 | `dnsmasq-phone.conf` | DHCP and TFTP for an isolated network, used once to recover the firmware (§5). |
@@ -146,6 +147,27 @@ The Mac's address must not change (it did, overnight, from `192.168.1.4` to `.3`
 (LAN, DHCP, MAC-Based Assignment), or the phone asks a machine that is gone.
 A longer-term home for the files is a machine that is always on (the Pi).
 
+### Serving the directory files (trial)
+
+`install-config.sh` writes this Mac's address into the config. Serve the two
+sample files with `text/xml` (Python's default for `.xml` is `application/xml`):
+
+```bash
+mkdir -p /tmp/dirsrv && cd /tmp/dirsrv
+sed "s/DIRECTORY_HOST/$(ipconfig getifaddr en0)/" ~/repo/stun/docs/cisco-7941/directory-sample.xml > directory.xml
+cp ~/repo/stun/docs/cisco-7941/users-sample.xml users.xml
+python3 -I -c '
+import http.server, socketserver
+class H(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".xml": "text/xml"}
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("0.0.0.0", 8080), H).serve_forever()'
+```
+
+The menu's item holds an address too (`DIRECTORY_HOST` in the sample), so the
+`sed` fills it. A change of the Mac's address needs both the config and the menu
+file updated.
+
 ### Phone key sequences (quick reference)
 
 Keys: **Settings** is the button with a page and a tick box (bottom right of the
@@ -173,6 +195,7 @@ on the bottom line of the screen.
 | line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
 | codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
 | time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. With the IP it showed the right date and time (checked 2026-12-07). `sntp 162.159.200.1` from the LAN answers. |
+| directory | `<directoryURL>http://<host>:8080/directory.xml</directoryURL>` (child of `<device>`) | Returns a `CiscoIPPhoneMenu`; its item points at a `CiscoIPPhoneDirectory`. The phone adds it as item 4 of Directories. See [DIRECTORY.md](DIRECTORY.md). |
 
 The line block (`sipLines`) has five name fields that look alike:
 
@@ -318,7 +341,7 @@ failed). It was the connection to Kamailio being closed (see §10).
 - Kamailio answers the phone's `REFER` at registration with `403`; harmless so
   far.
 
-- A list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (tasks, not started).
+- A **live** list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (task 1 done with a hand-made list; tasks 2 to 5 open).
 - Calling **from** the phone needs a numeric account to dial; DTMF is untested.
 - **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
 - Move the phone to the domain name instead of the IP, or remove the IP-domain

@@ -1,14 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Hand-made directory for task 1 of DIRECTORY.md: two entries, served over HTTP. -->
-<CiscoIPPhoneDirectory>
-  <Title>Registered users</Title>
-  <Prompt>Select a user to call</Prompt>
-  <DirectoryEntry>
-    <Name>alice</Name>
-    <Telephone>alice</Telephone>
-  </DirectoryEntry>
-  <DirectoryEntry>
-    <Name>bob</Name>
-    <Telephone>bob</Telephone>
-  </DirectoryEntry>
-</CiscoIPPhoneDirectory>
+<!-- Task 1 of DIRECTORY.md. The directoryURL of the phone's config returns a MENU
+     (the Directories button adds its items to Missed/Received/Placed calls); each
+     item points at a page. DIRECTORY_HOST is the address of the machine serving it. -->
+<CiscoIPPhoneMenu>
+  <Title>Directory</Title>
+  <Prompt>Select</Prompt>
+  <MenuItem>
+    <Name>Registered users</Name>
+    <URL>http://DIRECTORY_HOST:8080/users.xml</URL>
+  </MenuItem>
+</CiscoIPPhoneMenu>

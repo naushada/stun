@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The page behind the menu item: two hand-made entries. -->
+<CiscoIPPhoneDirectory>
+  <Title>Registered users</Title>
+  <Prompt>Select a user to call</Prompt>
+  <DirectoryEntry>
+    <Name>alice</Name>
+    <Telephone>alice</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>bob</Name>
+    <Telephone>bob</Telephone>
+  </DirectoryEntry>
+</CiscoIPPhoneDirectory>
