@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <utility>
 
 #ifdef __linux__
 #include <linux/gpio.h>

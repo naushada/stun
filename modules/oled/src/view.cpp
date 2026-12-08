@@ -1,6 +1,8 @@
 #include "view.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <utility>
 
 #include "font.h"
 

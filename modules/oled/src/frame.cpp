@@ -2,6 +2,10 @@
 
 #include "font.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
 namespace oled {
 namespace {
 
