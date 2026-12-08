@@ -139,6 +139,9 @@ int main(int argc, char** argv) {
         static_cast<int>(cfg.integer("register_retry_max_ms").value_or(300000));
     config.media_timeout =
         std::chrono::milliseconds(cfg.integer("media_timeout_ms").value_or(30000));
+    config.ring_timeout =
+        std::chrono::milliseconds(cfg.integer("ring_timeout_ms").value_or(30000));
+    config.auto_answer = cfg.boolean("auto_answer").value_or(false);
 
     config.account_file = cfg.string("account_file").value_or("");
     config.log_hex = cfg.boolean("log_hex").value_or(false);

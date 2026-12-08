@@ -146,18 +146,46 @@ public:
                      header(invite_, "From", "f"), header(invite_, "Call-ID", "i"));
     }
     // Call the client.
-    void send_invite(const std::string& client_uri) {
+    // `sdp`: with an offer (the peer's media port is ours), else without a body.
+    // `display`: the caller's name in From, if any.
+    void send_invite(const std::string& client_uri, bool sdp = false,
+                     const std::string& display = "", const std::string& call_id = "incoming-1") {
         std::lock_guard<std::mutex> lock(mutex_);
         target_ = client_uri;
-        send_request("INVITE", "<sip:carol@127.0.0.1>;tag=c1", "<" + client_uri + ">",
-                     "incoming-1");
+        send_request("INVITE",
+                     (display.empty() ? "" : "\"" + display + "\" ") +
+                         "<sip:carol@127.0.0.1>;tag=c1",
+                     "<" + client_uri + ">", call_id,
+                     sdp ? sip::sdp::build_offer("127.0.0.1", bound_port(rtp_)) : "");
+    }
+    // The caller gives up before an answer.
+    void send_cancel() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        send_request("CANCEL", "<sip:carol@127.0.0.1>;tag=c1", "<" + target_ + ">", incoming_id_);
+    }
+    // The caller ends the call it made, after the client answered.
+    void send_bye_to_client() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        send_request("BYE", "<sip:carol@127.0.0.1>;tag=c1", answered_to_, incoming_id_, "", 8);
+    }
+    // Packets from the client's audio, which arrive on our media port.
+    int rtp_received() {
+        int n = 0;
+        char buf[2048];
+        timeval tv{0, 1000};
+        ::setsockopt(rtp_.fd(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        sockaddr_in from{};
+        socklen_t len = sizeof(from);
+        while (rtp_.receive_from(reinterpret_cast<sockaddr*>(&from), &len, buf, sizeof(buf)) > 0) ++n;
+        return n;
     }
 
 private:
     void send_request(const std::string& method, const std::string& from,
-                      const std::string& to, const std::string& call_id) {
+                      const std::string& to, const std::string& call_id,
+                      const std::string& body = "", int cseq = 7) {
         std::string target = target_;
-        if (method == "BYE") {
+        if (method == "BYE" && !invite_.empty()) {
             const std::string contact = header(invite_, "Contact", "m");
             const auto open = contact.find('<');
             target = open == std::string::npos
@@ -166,10 +194,13 @@ private:
         }
         const std::string msg =
             method + " " + target + " SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:" +
-            std::to_string(port_) + ";branch=z9hG4bK-" + method + call_id.substr(0, 6) +
+            std::to_string(port_) + ";branch=z9hG4bK-" + (method == "CANCEL" ? "INVITE" : method) +
+            call_id.substr(0, 6) +
             "\r\nMax-Forwards: 70\r\nFrom: " + from + "\r\nTo: " + to +
-            "\r\nCall-ID: " + call_id + "\r\nCSeq: 7 " + method + "\r\nContact: <" +
-            uri("peer") + ">\r\nContent-Length: 0\r\n\r\n";
+            "\r\nCall-ID: " + call_id + "\r\nCSeq: " + std::to_string(cseq) + " " + method +
+            "\r\nContact: <" + uri("peer") + ">\r\n" +
+            (body.empty() ? "" : "Content-Type: application/sdp\r\n") +
+            "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
         send(msg, client_);
     }
     void send(const std::string& msg, sockaddr_in to) {
@@ -200,6 +231,12 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             client_ = from;
             log_.push_back(msg);
+            if (msg.rfind("SIP/2.0 200", 0) == 0 && header(msg, "CSeq", "").find("INVITE") != std::string::npos &&
+                header(msg, "Call-ID", "i") == incoming_id_) {
+                answered_to_ = header(msg, "To", "t");  // with the client's tag
+                send_request("ACK", "<sip:carol@127.0.0.1>;tag=c1", answered_to_, incoming_id_);
+                continue;
+            }
             if (method == "REGISTER" && !script_.password.empty()) {
                 const std::string auth = header(msg, "Authorization", "");
                 const std::string ha1 = md5_hex(param(auth, "username") + ":t:" + script_.password);
@@ -248,6 +285,8 @@ private:
     std::vector<std::string> log_;
     std::string invite_;
     std::string target_;
+    std::string incoming_id_ = "incoming-1";
+    std::string answered_to_;
     std::string registered_from_;
     sockaddr_in client_{};
     std::thread thread_;
@@ -297,7 +336,8 @@ public:
            std::chrono::milliseconds retry = 5s,
            std::chrono::milliseconds retry_max = 300s,
            const std::string& account_file = "",
-           std::chrono::milliseconds media_timeout = 30s) {
+           std::chrono::milliseconds media_timeout = 30s,
+           std::chrono::milliseconds ring_timeout = 30s, bool auto_answer = false) {
         framework::UdpSocket probe(AF_INET);
         probe.bind(0);
         const uint16_t port = bound_port(probe);
@@ -312,6 +352,8 @@ public:
         config.register_retry_ms = static_cast<int>(retry.count());
         config.register_retry_max_ms = static_cast<int>(retry_max.count());
         config.media_timeout = media_timeout;
+        config.ring_timeout = ring_timeout;
+        config.auto_answer = auto_answer;
         config.account_file = account_file;
         if (!account_file.empty()) config.from = "sip:127.0.0.1";  // no user yet
         if (!account_file.empty()) config.registrar = "sip:127.0.0.1:" + peer.uri("x").substr(peer.uri("x").rfind(':') + 1);
@@ -832,13 +874,157 @@ void test_bad_commands() {
     CHECK(peer.seen("INVITE") == 1);
 }
 
-void test_incoming_call_is_refused() {
+// An INVITE with no offer cannot be answered: no event, no ringing.
+void test_incoming_without_offer_is_refused() {
     Peer peer;
     Client client(peer);
     CHECK_EQ(client.event(), "REGISTERED");
     peer.send_invite(client.url());
-    CHECK(peer.wait_seen("SIP/2.0 486"));
+    CHECK(peer.wait_seen("SIP/2.0 488"));
     CHECK_EQ(client.event(300ms), "(none)");
+}
+
+const char* const kCaller = "INCOMING sip:carol@127.0.0.1 Carol";
+
+void test_incoming_answered() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "ERROR no incoming call");
+    client.send("DECLINE");
+    CHECK_EQ(client.event(), "ERROR no incoming call");
+
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    CHECK(peer.wait_seen("SIP/2.0 180"));
+    CHECK(!peer.wait_seen("SIP/2.0 200 OK", 200ms));  // nobody has answered yet
+    client.send("CALL " + peer.uri("bob"));
+    CHECK_EQ(client.event(), "ERROR already in a call");
+
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "CONNECTED");
+    CHECK(peer.wait_seen("SIP/2.0 200"));
+    int packets = 0;
+    for (int i = 0; i < 40 && packets == 0; ++i) {
+        std::this_thread::sleep_for(50ms);
+        packets += peer.rtp_received();
+    }
+    CHECK(packets > 0);  // the media goes to the caller's port
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "ERROR no incoming call");
+
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+    CHECK(peer.wait_seen("BYE "));
+    // and the next call works as the first did
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(300ms), "(none)");  // same Call-ID, the old dialog: not a new call
+}
+
+void test_incoming_declined() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    client.send("DECLINE");
+    CHECK_EQ(client.event(), "ENDED declined");
+    CHECK(peer.wait_seen("SIP/2.0 486"));
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ERROR no call");
+}
+
+void test_incoming_hangup_while_ringing_declines() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true);
+    CHECK_EQ(client.event(), "INCOMING sip:carol@127.0.0.1");  // no name
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED declined");
+    CHECK(peer.wait_seen("SIP/2.0 486"));
+}
+
+// One call at a time: a second INVITE is busy, the first goes on ringing.
+void test_second_incoming_call_is_busy() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    peer.send_invite(client.url(), true, "Dave", "incoming-2");
+    CHECK(peer.wait_seen("SIP/2.0 486"));
+    CHECK_EQ(client.event(300ms), "(none)");  // no second INCOMING
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "CONNECTED");
+    peer.send_invite(client.url(), true, "Erin", "incoming-3");  // during the call
+    CHECK(peer.seen("SIP/2.0 486") >= 1);
+    for (int i = 0; i < 40 && peer.seen("SIP/2.0 486") < 2; ++i) std::this_thread::sleep_for(50ms);
+    CHECK(peer.seen("SIP/2.0 486") == 2);
+    CHECK_EQ(client.event(200ms), "(none)");
+}
+
+void test_incoming_not_answered() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 30s, 500ms);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    CHECK_EQ(client.event(100ms), "(none)");
+    CHECK_EQ(client.event(2s), "ENDED not answered");
+    CHECK(peer.wait_seen("SIP/2.0 480"));
+}
+
+void test_caller_cancels() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    peer.send_cancel();
+    CHECK_EQ(client.event(), "ENDED caller cancelled");
+    CHECK(peer.wait_seen("SIP/2.0 487"));
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "ERROR no incoming call");
+}
+
+void test_caller_hangs_up() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    client.send("ANSWER");
+    CHECK_EQ(client.event(), "CONNECTED");
+    CHECK(peer.wait_seen("SIP/2.0 200"));
+    std::this_thread::sleep_for(100ms);  // the ACK
+    peer.send_bye_to_client();
+    CHECK_EQ(client.event(), "ENDED peer hung up");
+}
+
+void test_auto_answer() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 30s, 30s, true);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    CHECK_EQ(client.event(), "CONNECTED");  // no command
+    CHECK(peer.wait_seen("SIP/2.0 200"));
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+}
+
+void test_quit_while_ringing() {
+    Peer peer;
+    Client client(peer);
+    CHECK_EQ(client.event(), "REGISTERED");
+    peer.send_invite(client.url(), true, "Carol");
+    CHECK_EQ(client.event(), kCaller);
+    client.send("QUIT");
+    CHECK_EQ(client.event(), "ENDED declined");
+    CHECK(peer.wait_seen("SIP/2.0 486"));
+    CHECK(client.finished());
 }
 
 // The three ways to leave a call that is up.
@@ -893,7 +1079,16 @@ int main() {
     test_account_without_a_file();
     test_account_password_not_logged();
     test_bad_commands();
-    test_incoming_call_is_refused();
+    test_incoming_without_offer_is_refused();
+    test_incoming_answered();
+    test_incoming_declined();
+    test_incoming_hangup_while_ringing_declines();
+    test_second_incoming_call_is_busy();
+    test_incoming_not_answered();
+    test_caller_cancels();
+    test_caller_hangs_up();
+    test_auto_answer();
+    test_quit_while_ringing();
     test_quit_during_call("quit");
     test_quit_during_call("eof");
     test_quit_during_call("signal");

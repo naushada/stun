@@ -35,6 +35,11 @@ struct Config {
     // ended (BYE, then ENDED "no audio from peer"). It covers a hang-up (BYE) that
     // never arrived. 0 = never.
     std::chrono::milliseconds media_timeout{30000};
+    // Control mode: an incoming call that is not answered (ANSWER, DECLINE) within this
+    // time is refused with 480 and reported as ENDED not answered.
+    std::chrono::milliseconds ring_timeout{30000};
+    // Control mode: answer an incoming call at once, for a device with no screen.
+    bool auto_answer = false;
     // Control mode: where ACCOUNT saves the login. A saved one replaces
     // username/password and the user in from/registrar. Empty = no ACCOUNT.
     std::string account_file;

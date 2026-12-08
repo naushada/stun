@@ -63,6 +63,20 @@ void test_account_command() {
     }
 }
 
+void test_incoming_call() {
+    auto c = parse_command("ANSWER");
+    CHECK(c && c->type == CommandType::Answer);
+    c = parse_command("DECLINE");
+    CHECK(c && c->type == CommandType::Decline);
+    for (const char* bad : {"ANSWER ", "answer", "DECLINE now", " DECLINE", "ANSWER\r", "ACCEPT"})
+        CHECK(!parse_command(bad));
+    CHECK(format_event({EventType::Incoming, 0, "sip:bob@h Bob Smith"}) ==
+          "INCOMING sip:bob@h Bob Smith\n");
+    CHECK(format_event({EventType::Incoming, 0, "sip:a@h x\nCONNECTED"}) ==
+          "INCOMING sip:a@h x CONNECTED\n");
+    CHECK(format_event({EventType::Incoming, 0, ""}) == "INCOMING unknown\n");
+}
+
 void test_enrol_commands() {
     auto c = parse_command("ENROL 10000000a1b2c3d4 sipPass123 listPass456 Front desk (2)");
     CHECK(c && c->type == CommandType::Enrol && c->username == "10000000a1b2c3d4");
@@ -177,6 +191,7 @@ int main() {
     test_invalid_commands();
     test_account_command();
     test_enrol_commands();
+    test_incoming_call();
     test_command_length();
     test_events();
     test_event_text_is_one_line();

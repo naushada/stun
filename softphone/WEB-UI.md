@@ -92,7 +92,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    the boot default. It can be done before 6 and 7 (7 should not start without it,
    since the Java screen has the same gap). Three parts, each finished and
    committed before the next:
-   - **8a. The client and the protocol** (`modules/sip/client`, SPEC.md section 4).
+   - **8a. The client and the protocol** (**built and tested**) (`modules/sip/client`, SPEC.md section 4).
      A new event `INCOMING <sip-uri> [name]` (not `RINGING`, which means "the peer
      we called is ringing"), and the commands `ANSWER` and `DECLINE` (`DECLINE`
      answers `486`; `HANGUP` ends a call that is up). An incoming call that is not

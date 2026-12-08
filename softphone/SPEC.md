@@ -74,12 +74,14 @@ UTF-8, one message per line, words separated by one space.
 - `<username>`: 1 to 64 of letters, digits, `.`, `_`, `+`, `-`.
 - `<password>`: the rest of the line, 1 to 64 printable ASCII characters,
   spaces included. It is never logged.
-- Incoming calls are left out for now (section 7).
+- Incoming calls: see the rules in section 4 (`INCOMING`, `ANSWER`, `DECLINE`).
 
 | Java to C++ | Meaning |
 |---|---|
 | `CALL <sip-uri>` | Call the peer |
-| `HANGUP` | End or cancel the current call |
+| `HANGUP` | End or cancel the current call. While an incoming call rings it declines it |
+| `ANSWER` | Answer the incoming call that is ringing |
+| `DECLINE` | Refuse the incoming call that is ringing (`486`) |
 | `ACCOUNT <username> <password>` | Try this SIP login; keep it if registration succeeds |
 | `ENROL <username> <password> <list-password> <name>` | As `ACCOUNT`, and save the enrolled device's list login and name with it ([enrolment](ENROLLMENT.md)) |
 | `CONFIRMED` | The enrolment server has been told the device has its logins |
@@ -89,9 +91,10 @@ UTF-8, one message per line, words separated by one space.
 |---|---|
 | `REGISTERED` | Registration succeeded |
 | `REGISTER_FAILED <code>` | Registration refused or failed |
-| `RINGING` | The peer is ringing |
+| `RINGING` | The peer we called is ringing |
+| `INCOMING <sip-uri> [name]` | A call is coming in and rings. Answer with `ANSWER` or `DECLINE`. `name` is the caller's display name, if it sent one; show both as text only |
 | `CONNECTED` | The call is up |
-| `ENDED <reason>` | The call finished, failed or was cancelled |
+| `ENDED <reason>` | The call finished, failed or was cancelled. For an incoming call: `declined`, `not answered`, `caller cancelled`, `peer hung up` |
 | `ERROR <text>` | For example: no microphone, unknown command |
 | `NEED_ACCOUNT` | No usable login is saved: send `ACCOUNT` |
 | `DEVICE <list-password> <sip-password or -> <name>` | At startup and after `ENROL`, for an enrolled device. The SIP password is given only until `CONFIRMED`. Never log this line |
@@ -129,7 +132,18 @@ print goes to stderr.
   Set `register_retry_ms` and `register_retry_max_ms` in the Lua config to
   change the waits.
 - A second `CALL` during a call gets `ERROR already in a call`.
-- Incoming calls are refused with `486 Busy Here`.
+- An incoming call rings (`180`) and sends `INCOMING`. `ANSWER` gives `200` with the
+  media, then `CONNECTED`; after that it is a call like any other (`HANGUP`, `ENDED`,
+  the no-audio limit). `DECLINE` (or `HANGUP`, or `QUIT`, while it rings) answers `486`
+  and sends `ENDED declined`. A call nobody answers within `ring_timeout_ms` (30 s)
+  gets `480` and `ENDED not answered`; a caller that gives up gives
+  `ENDED caller cancelled`. `ANSWER` or `DECLINE` with no call ringing is
+  `ERROR no incoming call`.
+- Only one call at a time: a second `INVITE` while one rings or is up gets `486 Busy Here`
+  and no event. An `INVITE` without an SDP offer gets `488`.
+- `auto_answer = true` in the Lua config answers at once (`INCOMING`, then `CONNECTED`),
+  for a device with no screen.
+- The log says "incoming call" without naming the caller: a URI can hold a login.
 - A call from an enrolled device carries its name as the caller's display name in the
   `From` header (`"Kitchen"<sip:<serial>@server>`), so the callee's phone shows the
   name, not the serial number. Only plain printable characters are sent (no quote or

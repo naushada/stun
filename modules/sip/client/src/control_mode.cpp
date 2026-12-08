@@ -10,6 +10,7 @@
 #include <sofia-sip/nua_tag.h>
 #include <sofia-sip/sip_status.h>
 #include <sofia-sip/sip_tag.h>
+#include <sofia-sip/url.h>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -56,6 +57,21 @@ std::string from_with_name(const std::string& from, const std::string& name) {
     return "\"" + clean + "\" <" + from + ">";
 }
 
+// A display name as the page may show it: the quotes of a quoted string and its
+// backslashes taken off, at most 64 bytes. (Control bytes are dealt with when the
+// event line is made.)
+std::string display_text(const char* raw) {
+    std::string text(raw);
+    if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+        text = text.substr(1, text.size() - 2);
+    std::string result;
+    for (std::size_t i = 0; i < text.size() && result.size() < 64; ++i) {
+        if (text[i] == '\\' && i + 1 < text.size()) ++i;
+        result += text[i];
+    }
+    return result;
+}
+
 void use_account(Config& config, const std::string& user, const std::string& password) {
     config.username = user;
     config.password = password;
@@ -73,7 +89,7 @@ struct Device {
 }  // namespace
 
 struct ControlSession {
-    enum class Call { Idle, Calling, Connected, Ending };
+    enum class Call { Idle, Calling, Ringing, Connected, Ending };
 
     SipClientImpl* impl = nullptr;
     int in_fd = -1;
@@ -89,6 +105,9 @@ struct ControlSession {
     Clock::time_point end_deadline;
     std::size_t rx_seen = 0;          // packets received when the peer was last heard
     Clock::time_point rx_changed;     // and when
+    Clock::time_point ring_deadline;  // an incoming call that nobody answers
+    std::string caller_addr;          // the media of an incoming call
+    int caller_port = 0;
     bool ringing = false;
     bool registered = false;
     bool has_account = true;  // false: nothing to register with yet
@@ -148,8 +167,85 @@ struct ControlSession {
         nua_bye(impl->call_handle, TAG_NULL());
     }
 
+    // An incoming call is ringing: refuse it and say why it is over.
+    void refuse(const std::string& reason, bool timed_out = false) {
+        if (impl->call_handle) {
+            if (timed_out) nua_respond(impl->call_handle, SIP_480_TEMPORARILY_UNAVAILABLE, TAG_NULL());
+            else nua_respond(impl->call_handle, SIP_486_BUSY_HERE, TAG_NULL());
+        }
+        finish_call(reason);
+    }
+
+    void answer() {
+        if (call != Call::Ringing) {
+            error("no incoming call");
+            return;
+        }
+        media = std::make_unique<sip::media::MediaWorker>();
+        set_audio(*media, impl->config);
+        media->set_port_range({impl->config.rtp_port_min, impl->config.rtp_port_max});
+        if (!media->valid() || !media->set_media(0, caller_addr, caller_port)) {
+            nua_respond(impl->call_handle, SIP_500_INTERNAL_SERVER_ERROR, TAG_NULL());
+            finish_call("cannot set up the call");
+            return;
+        }
+        const auto [addr, port] =
+            advertise_endpoint(impl->config, media->local_port(), media->rtp_socket());
+        offer = sip::sdp::build_offer(addr, port);
+        SIP_LOG_DEBUG("sip", "SIP OUT 200 OK to INVITE sdp=%s", offer.c_str());
+        nua_respond(impl->call_handle, SIP_200_OK, SIPTAG_CONTENT_TYPE_STR("application/sdp"),
+                    SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
+        media->start();
+        call = Call::Connected;
+        rx_seen = 0;
+        rx_changed = Clock::now();
+        SIP_LOG_NOTICE("sip", "answered an incoming call (media %s:%d)", caller_addr.c_str(),
+                       caller_port);
+        emit(ctl::EventType::Connected);
+    }
+
+    // A new INVITE. Only one call at a time: any other gets 486.
+    void incoming(nua_handle_t* nh, sip_t const* sip_msg) {
+        if (call != Call::Idle || quitting || !has_account || trying_account) {
+            nua_respond(nh, SIP_486_BUSY_HERE, TAG_NULL());
+            nua_handle_destroy(nh);
+            return;
+        }
+        std::string offer_sdp;
+        if (sip_msg && sip_msg->sip_payload)
+            offer_sdp.assign(sip_msg->sip_payload->pl_data, sip_msg->sip_payload->pl_len);
+        std::string addr;
+        int port = 0;
+        if (!sip::sdp::parse_answer(offer_sdp, addr, port)) {
+            nua_respond(nh, SIP_488_NOT_ACCEPTABLE, TAG_NULL());
+            nua_handle_destroy(nh);
+            return;
+        }
+        std::string who = "unknown";
+        std::string name;
+        if (sip_msg && sip_msg->sip_from) {
+            char text[256];
+            if (url_e(text, sizeof(text), sip_msg->sip_from->a_url) > 0) who = text;
+            if (sip_msg->sip_from->a_display) name = display_text(sip_msg->sip_from->a_display);
+        }
+        for (char& c : who)
+            if (c == ' ') c = '_';
+        impl->call_handle = nh;
+        caller_addr = addr;
+        caller_port = port;
+        call = Call::Ringing;
+        ring_deadline = Clock::now() + impl->config.ring_timeout;
+        // The caller is not named in the log: a URI can carry a login.
+        SIP_LOG_NOTICE("sip", "incoming call");
+        nua_respond(nh, SIP_180_RINGING, TAG_NULL());
+        emit(ctl::EventType::Incoming, name.empty() ? who : who + " " + name);
+        if (impl->config.auto_answer) answer();
+    }
+
     void hangup() {
-        if (call == Call::Calling) {
+        if (call == Call::Ringing) {
+            refuse("declined");
+        } else if (call == Call::Calling) {
             ending("cancelled");
             impl->abandoning = true;
             nua_cancel(impl->call_handle, TAG_NULL());
@@ -339,6 +435,11 @@ struct ControlSession {
                                Device{parsed->name, parsed->list_password, false});
                 break;
             case ctl::CommandType::Confirmed: confirmed(); break;
+            case ctl::CommandType::Answer: answer(); break;
+            case ctl::CommandType::Decline:
+                if (call == Call::Ringing) refuse("declined");
+                else error("no incoming call");
+                break;
         }
     }
 
@@ -431,6 +532,14 @@ struct ControlSession {
         emit(ctl::EventType::Connected);
     }
 
+    // An incoming call that nobody answered.
+    void check_ringing() {
+        if (call == Call::Ringing && Clock::now() >= ring_deadline) {
+            SIP_LOG_NOTICE("sip", "incoming call not answered");
+            refuse("not answered", true);
+        }
+    }
+
     // A call whose peer has gone quiet: its hang-up may never have arrived.
     // Audio counts (any packet); the time restarts at every packet.
     void check_media() {
@@ -451,6 +560,7 @@ struct ControlSession {
     // Deadlines, looked at between events.
     bool done() {
         check_media();
+        check_ringing();
         if (call == Call::Ending && Clock::now() >= end_deadline) {
             SIP_LOG_WARNING("sip", "no reply to hang-up: giving up");
             finish_call(end_reason);
@@ -492,10 +602,13 @@ bool control_event(SipClientImpl* impl, nua_event_t event, int status,
         if (current) {  // re-INVITE within our call (session refresh)
             nua_respond(nh, SIP_200_OK, SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                         SIPTAG_PAYLOAD_STR(session.offer.c_str()), TAG_NULL());
-        } else if (nh) {  // incoming calls are not supported yet
-            nua_respond(nh, SIP_486_BUSY_HERE, TAG_NULL());
-            nua_handle_destroy(nh);
+        } else if (nh) {
+            session.incoming(nh, sip_msg);
         }
+    } else if (event == nua_i_cancel) {
+        // The caller gave up. Sofia has answered the CANCEL and the INVITE (487).
+        if (current && session.call == ControlSession::Call::Ringing)
+            session.finish_call("caller cancelled");
     } else if (event == nua_r_invite) {
         if (current) session.on_invite_response(status, phrase, sip_msg);
     } else if (event == nua_r_bye) {

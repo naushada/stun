@@ -81,6 +81,12 @@ std::optional<Command> parse_command(std::string_view line) {
     if (line.substr(0, 6) == "ENROL ") {
         return parse_enrol(line.substr(6));
     }
+    if (line == "ANSWER") {
+        return Command{CommandType::Answer};
+    }
+    if (line == "DECLINE") {
+        return Command{CommandType::Decline};
+    }
     if (line == "CONFIRMED") {
         return Command{CommandType::Confirmed};
     }
@@ -126,10 +132,14 @@ std::string format_event(const Event& event) {
         case EventType::Device:
             result = "DEVICE ";
             break;
+        case EventType::Incoming:
+            result = "INCOMING ";
+            break;
     }
 
     if (event.type == EventType::Ended || event.type == EventType::Error ||
-        event.type == EventType::Device) {
+        event.type == EventType::Device ||
+        event.type == EventType::Incoming) {
         std::string text = event.text;
         if (text.empty()) {
             text = "unknown";

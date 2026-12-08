@@ -19,7 +19,7 @@ constexpr std::size_t kMaxCredential = 64;
 // Longest device name in ENROL.
 constexpr std::size_t kMaxName = 32;
 
-enum class CommandType { Call, Hangup, Quit, Account, Enrol, Confirmed };
+enum class CommandType { Call, Hangup, Quit, Account, Enrol, Confirmed, Answer, Decline };
 
 struct Command {
     CommandType type;
@@ -41,11 +41,12 @@ struct Command {
 // enrolled devices (softphone/ENROLLMENT.md): both passwords are 8 to
 // kMaxCredential letters and digits; <name> is the rest of the line, 1 to
 // kMaxName printable ASCII characters without " or \, no space at either end.
+// "ANSWER" and "DECLINE" are for an incoming call that is ringing.
 // Lines longer than kMaxLine are
 // rejected. Anything else returns std::nullopt.
 std::optional<Command> parse_command(std::string_view line);
 
-enum class EventType { Registered, RegisterFailed, Ringing, Connected, Ended, Error, NeedAccount, Device };
+enum class EventType { Registered, RegisterFailed, Ringing, Connected, Ended, Error, NeedAccount, Device, Incoming };
 
 struct Event {
     EventType type;
@@ -57,6 +58,7 @@ struct Event {
 //   "REGISTERED"  "REGISTER_FAILED <code>"  "RINGING"  "CONNECTED"
 //   "ENDED <text>"  "ERROR <text>"  "NEED_ACCOUNT"
 //   "DEVICE <text>"  (text: "<list-password> <sip-password or -> <name>")
+//   "INCOMING <text>"  (text: "<sip-uri>" or "<sip-uri> <caller name>"; show it as text only)
 // In <text> every control byte (0x00-0x1F, 0x7F) becomes a space, so the result
 // is always exactly one line. Empty text is written as "unknown". Text is cut so
 // the line (without '\n') is at most kMaxLine bytes, never splitting a UTF-8
