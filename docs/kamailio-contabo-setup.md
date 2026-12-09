@@ -374,8 +374,8 @@ jq -r 'select(.message|startswith("SIP IN text="))|.message' client.log |
 Initial registration:
 
 ```json
-{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP OUT REGISTER target=sip:alice@217.217.253.235 from=sip:alice@example.com contact=(nua) expires=3600"}
-{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP IN text=SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.3.247.97:60033;rport=26123;received=103.102.95.253;branch=z9hG4bKB7cj130Be5BZg\r\nFrom: <sip:alice@example.com>;tag=B70vUy2pUXg0j\r\nTo: <sip:alice@217.217.253.235>;tag=bf8638324618dc61059d4c604476fea1.dafd3876\r\nCall-ID: 2ccc5a09-68c5-1240-bcab-fabf6c30c311\r\nCSeq: 1001296367 REGISTER\r\nContact: <sip:103.102.95.253:27226>;expires=3057\r\nContact: <sip:103.102.95.253:26123>;expires=3600\r\nServer: kamailio (6.1.6 (x86_64/linux))\r\nContent-Length: 0\r\n\r\n hex=5349502f322e3020323030204f4b0d0a566961..."}
+{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP OUT REGISTER target=sip:alice@VPS_IP from=sip:alice@example.com contact=(nua) expires=3600"}
+{"timestamp":"2026-12-02T07:31:05Z","level":"debug","module":"sip","message":"SIP IN text=SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.x.x.x:60033;rport=26123;received=CLIENT_IP;branch=z9hG4bKB7cj130Be5BZg\r\nFrom: <sip:alice@example.com>;tag=B70vUy2pUXg0j\r\nTo: <sip:alice@VPS_IP>;tag=bf8638324618dc61059d4c604476fea1.dafd3876\r\nCall-ID: 2ccc5a09-68c5-1240-bcab-fabf6c30c311\r\nCSeq: 1001296367 REGISTER\r\nContact: <sip:CLIENT_IP:27226>;expires=3057\r\nContact: <sip:CLIENT_IP:26123>;expires=3600\r\nServer: kamailio (6.1.6 (x86_64/linux))\r\nContent-Length: 0\r\n\r\n hex=5349502f322e3020323030204f4b0d0a566961..."}
 {"timestamp":"2026-12-02T07:31:05Z","level":"notice","module":"sip","message":"registered (200)"}
 ```
 
@@ -384,7 +384,7 @@ The registrar's view confirms the binding:
 ```
 $ kamcmd ul.dump
 AoR: alice
-  Contact: sip:103.102.95.253:26123  expires 3600
+  Contact: sip:CLIENT_IP:26123  expires 3600
   User-Agent: sofia-sip/1.12.11devel
 ```
 
@@ -515,6 +515,14 @@ the audio and never sees SIP. They talk over a local control socket
 between them is the SDP body. Each INVITE, 200 OK and ACK that carries SDP
 goes through `rtpengine_manage()`, which asks rtpengine for a rewritten copy.
 
+**How the new SDP reaches each device:** the server does not send a separate
+message. It edits the SDP *inside the SIP message it forwards anyway*. Alice's
+INVITE is not passed on as it came: the INVITE that reaches Bob carries the
+rewritten SDP (this tells Bob where to send). Bob's 200 OK is likewise
+rewritten before it reaches Alice (this tells Alice where to send). Alice never
+sees the rewritten INVITE, and Bob never sees Alice's real address; each device
+only receives the server's address, in the one SIP message addressed to it.
+
 An SDP says where a device wants to *receive* audio (`c=` address, `m=` port).
 Without the relay, each side's own address is copied to the other side, so the
 devices send audio straight to each other, which fails behind NAT. With the relay,
@@ -530,7 +538,7 @@ Alice (phone/client)          Kamailio  <──ng──>  rtpengine            B
   │                              │ answer(SDP) ───────▶│ reserve a port   │
   │                              │ ◀──── SDP: c=VPS_IP m=P2                │
   │ ◀─ 200 OK, SDP: c=VPS_IP m=P2│                     │                  │
-  │ ══ audio ══ A ⇄ VPS_IP:P1 ═══╪═════ rtpengine ═════╪═ VPS_IP:P2 ⇄ B ══│
+  │ ══ audio ══ A ⇄ VPS_IP:P2 ═══╪═════ rtpengine ═════╪═ VPS_IP:P1 ⇄ B ══│
 ```
 
 Step by step:
@@ -538,16 +546,17 @@ Step by step:
 1. **INVITE with SDP (the offer).** `route[RELAY]` calls
    `rtpengine_manage()` just before `t_relay()`. For a request with SDP that is
    an *offer*: Kamailio sends the SDP to rtpengine, which reserves a UDP port
-   pair (RTP, RTCP) from 30000-40000 for the caller's leg and returns the SDP
+   pair (RTP, RTCP) from 30000-40000, P1, that Bob will send to, and returns the SDP
    with `c=` set to the server's address (`interface` in `rtpengine.conf`) and
    `m=` set to that port. Kamailio replaces the body and forwards the INVITE to
    Bob. Bob only ever sees the server's address.
 2. **200 OK with SDP (the answer).** `onreply_route[MANAGE_REPLY]` does the
-   same for the reply: rtpengine reserves a second port pair for Bob's leg and
+   same for the reply: rtpengine reserves a second port pair, P2, that Alice will send to, and
    rewrites Bob's SDP, so Alice is told to send to the server too.
 3. **ACK (and UPDATE) with SDP** go through the same call, for a late offer or
    a changed session.
-4. **Audio.** Alice sends RTP to the server's port P1, Bob to P2. rtpengine
+4. **Audio.** Alice sends RTP to the server's port P2 (from the 200 OK she
+   received), Bob to P1 (from the INVITE he received). rtpengine
    learns each device's real address and port from the packets that arrive on
    its port (rtpengine's default endpoint learning), so a NAT'd device whose
    SDP holds a private address still works, and forwards
@@ -568,6 +577,106 @@ type, which is why the configuration needs only these three places. Flags used:
 kernel module), and `interface` must be the server's real public address:
 that is the address put into every SDP (see "The audio relay keeps the IP
 address" above). The cost is the server's bandwidth.
+
+#### A real call, from the clients' logs
+
+Two excerpts from `log_level = { sip = "debug" }` logs of calls made after the
+relay was installed (addresses replaced: `CALLER_IP` and `CALLEE_IP` are the
+devices' public addresses, `VPS_IP` the server). They are two different calls,
+one seen from each end; the caller's and callee's logs do not hold the same call.
+
+The caller's side of the flow (the server asks for a password first, then the
+call goes through):
+
+```
+caller                                   Kamailio + rtpengine
+  │ INVITE sip:bob@VPS_IP:5080 (SDP) ─────▶│ 407 Proxy Authentication Required
+  │ ◀──────────────────────────────────────│
+  │ ACK ──────────────────────────────────▶│
+  │ INVITE + Proxy-Authorization (SDP) ───▶│ rtpengine offer → INVITE to callee, SDP rewritten
+  │                                        │ rtpengine answer ← 200 OK from callee, SDP rewritten
+  │ ◀── 200 OK (SDP: c=VPS_IP m=P2) ───────│
+  │ ACK  (Route: the server, from Record-Route) ─▶│ → callee
+  │ ═══ RTP to VPS_IP:P2 ═════════════════▶│ ═══ RTP from VPS_IP:P1 ═══▶ callee
+```
+
+**1. The caller's INVITE leaves with its real address** in the SDP:
+
+```
+INVITE sip:bob@VPS_IP:5080 SIP/2.0
+Via: SIP/2.0/UDP 10.x.x.x:5090;rport;branch=z9hG4bK…
+From: <sip:CALLER@VPS_IP>;tag=…
+To: <sip:bob@VPS_IP:5080>
+Call-ID: CALL_ID
+CSeq: 1001367179 INVITE
+Contact: <sip:10.x.x.x:5090;transport=udp>
+Proxy-Authorization: Digest username="CALLER",realm="VPS_IP",…,response="***"
+Content-Type: application/sdp
+
+v=0
+o=- 0 0 IN IP4 CALLER_IP
+c=IN IP4 CALLER_IP            <- the caller's own public address
+m=audio 33441 RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+```
+
+**2. The callee receives it rewritten.** `Via` and `Record-Route` now carry the
+server, and the SDP points at the server (`o=`, `c=`, and a relay port P1):
+
+```
+INVITE sip:CALLEE_PRIVATE:5092;transport=udp SIP/2.0
+Record-Route: <sip:SIP_NAME:5080;lr=on;ftag=…>
+Via: SIP/2.0/UDP SIP_NAME:5080;branch=z9hG4bK6d51.…
+v: SIP/2.0/UDP 10.x.x.x:5090;received=CALLER_IP;rport=32887;branch=…
+Call-ID: CALL_ID
+Content-Type: application/sdp
+
+v=0
+o=- 0 0 IN IP4 VPS_IP         <- was CALLER_IP
+c=IN IP4 VPS_IP               <- was CALLER_IP: the callee sends audio here
+m=audio 37340 RTP/AVP 0       <- P1, from 30000-40000
+a=rtpmap:0 PCMU/8000
+a=sendrecv                    <- added by rtpengine
+a=rtcp:37341                  <- added by rtpengine
+```
+
+**3. The callee answers with its real address** (callee's log):
+
+```
+SIP/2.0 200 OK
+v=0
+o=- 0 0 IN IP4 CALLEE_IP
+c=IN IP4 CALLEE_IP
+m=audio 32821 RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+```
+
+**4. The caller receives that 200 OK rewritten** (caller's log). `Contact` is the
+callee's real address, unchanged; only the SDP hides it:
+
+```
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 10.x.x.x:5090;received=CALLER_IP;rport=32078;branch=…
+Record-Route: <sip:VPS_IP:5080;lr=on;ftag=…>
+Call-ID: CALL_ID
+CSeq: 1001367179 INVITE
+Contact: <sip:CALLEE_IP:33082;transport=udp>
+Content-Type: application/sdp
+
+v=0
+o=- 0 0 IN IP4 VPS_IP         <- was CALLEE_IP
+c=IN IP4 VPS_IP               <- was CALLEE_IP: the caller sends audio here
+m=audio 31828 RTP/AVP 0       <- P2
+a=rtpmap:0 PCMU/8000
+a=sendrecv
+a=rtcp:31829
+```
+
+Compare 1 with 4, and 3 with 2: each device's SDP goes out with its own
+address and comes back, in the other's message, with the server's address and a
+relay port. The caller's `ACK` is sent to the callee through the `Route` header
+that `record_route()` built, so the server stays in the path for the `BYE` too,
+which is when `rtpengine_delete()` runs.
 
 To see it on a call: capture the signalling and compare the SDP on each side
 (`sudo tcpdump -ni any -A -s0 'port 5080'`: Alice's `c=` line differs from the
