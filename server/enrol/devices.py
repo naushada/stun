@@ -3,6 +3,8 @@
 SIP server:
 
     devices.py add SERIAL NAME      new device; prints its activation code
+    devices.py invite NAME          new app user: makes the serial too; prints an
+                                    invite code, ID-CODE (the app sends the two parts)
     devices.py list
     devices.py rename SERIAL NAME
     devices.py revoke SERIAL        remove its account and refuse enrolment
@@ -137,6 +139,14 @@ def check_name(records, serial, name):
         raise Problem("another device is already called %s" % name)
 
 
+def new_serial(records):
+    """An unused serial for an invite: 8 hex digits, the user name of the account."""
+    while True:
+        serial = secrets.token_hex(4)
+        if serial not in records:
+            return serial
+
+
 def new_code(record):
     code = "".join(secrets.choice(LETTERS) for _ in range(CODE_LENGTH))
     record.update(code=hash_code(code), state="waiting", first_used="", secret="", list="")
@@ -164,10 +174,15 @@ def command(args, kamctl):
             print("%-32s %-8s %s  %s" % (serial, r["state"], r["updated"], r["name"]))
         return 0
 
-    serial = args.serial
+    serial = None if args.command == "invite" else args.serial
     code = None
     status = 0
-    if args.command == "add":
+    if args.command == "invite":
+        serial = new_serial(records)
+        check_name(records, serial, args.name)
+        records[serial] = {"name": args.name, "account": False}
+        code = new_code(records[serial])
+    elif args.command == "add":
         if serial in records:
             raise Problem("serial %s is already known: use reopen or rename" % serial)
         check_name(records, serial, args.name)
@@ -192,7 +207,11 @@ def command(args, kamctl):
     save(args.file, records)
     if code:
         # shown once: only its hash is kept
-        print("serial: %s\nname: %s\nactivation code: %s" % (serial, records[serial]["name"], code))
+        if args.command == "invite":
+            print("name: %s\ninvite code: %s-%s" % (records[serial]["name"], serial, code))
+        else:
+            print("serial: %s\nname: %s\nactivation code: %s"
+                  % (serial, records[serial]["name"], code))
     return status
 
 
@@ -218,6 +237,7 @@ def main(argv=None, kamctl=run_kamctl):
                         help="SIP domain of the accounts")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
+    commands.add_parser("invite").add_argument("name", type=name_type)
     for name in ("add", "rename", "revoke", "reopen"):
         sub = commands.add_parser(name)
         sub.add_argument("serial", type=serial_type)

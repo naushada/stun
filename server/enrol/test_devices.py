@@ -87,6 +87,49 @@ class Add(Case):
         self.assertEqual(self.run_tool("add", "bbbbbbbb", "kitchen")[0], 1)
 
 
+class Invite(Case):
+    def invite(self, name="Alice"):
+        status, out, err = self.run_tool("invite", name)
+        self.assertEqual(status, 0, err)
+        return re.search(r"invite code: ([0-9a-f]{8})-([a-hjkm-np-z]{10})$", out, re.M).groups()
+
+    def test_makes_serial_and_code(self):
+        serial, code = self.invite()
+        r = self.record(serial)
+        self.assertEqual((r["name"], r["state"], r["account"]), ("Alice", "waiting", False))
+        self.assertTrue(devices.code_matches(r["code"], code))
+        with open(self.file) as f:
+            self.assertNotIn(code, f.read())
+        self.assertEqual(self.calls, [])
+
+    def test_invites_differ(self):
+        self.assertNotEqual(self.invite("One"), self.invite("Two"))
+
+    def test_name_is_unique_and_checked(self):
+        self.invite()
+        self.assertEqual(self.run_tool("invite", "alice")[0], 1)
+        self.assertEqual(len(devices.load(self.file)), 1)
+        self.assertNotEqual(self.run_tool("invite", 'a"b')[0], 0)
+
+    def test_serial_never_reused(self):
+        serial, _ = self.invite()
+        draws = iter([bytes.fromhex(serial).hex(), "11223344"])
+        original = devices.secrets.token_hex
+        devices.secrets.token_hex = lambda n: next(draws)
+        try:
+            self.assertEqual(devices.new_serial(devices.load(self.file)), "11223344")
+        finally:
+            devices.secrets.token_hex = original
+
+    def test_revoke_and_reopen_use_the_serial(self):
+        serial, _ = self.invite()
+        status, out, _ = self.run_tool("reopen", serial)
+        self.assertEqual(status, 0)
+        self.assertIn("activation code:", out)
+        self.assertEqual(self.run_tool("revoke", serial)[0], 0)
+        self.assertEqual(self.record(serial)["state"], "revoked")
+
+
 class Manage(Case):
     def test_list_shows_no_codes_or_hashes(self):
         code = self.add()

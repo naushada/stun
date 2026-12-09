@@ -13,6 +13,7 @@ so other users of the server could see it in the process list.
 ```bash
 export ENROL_SIP_DOMAIN=VPS_IP               # needed to remove accounts
 sudo -E ./devices.py add 00000000a1b2c3d4 "Kitchen"   # prints the code once
+sudo -E ./devices.py invite "Alice"          # for the phone app: makes the serial too
 sudo -E ./devices.py list
 sudo -E ./devices.py rename 00000000a1b2c3d4 "Front desk"
 sudo -E ./devices.py revoke 00000000a1b2c3d4  # lost or stolen
@@ -21,6 +22,10 @@ sudo -E ./devices.py reopen 00000000a1b2c3d4  # recovered or reset: new code
 
 - Records are in `/var/lib/softphone-enrol/devices.lua`, readable by root only.
   Only a hash of each code is kept: a lost code is replaced with `reopen`.
+- `invite` is for the phone app, which has no serial. It makes an 8-digit hex serial
+  (the account's user name) and prints `invite code: SERIAL-CODE`. The app sends
+  the two parts to `/enrol` as `serial` and `code`, exactly as a Pi does; revoke
+  and reopen take the serial (see `list`). Nothing else on the server changes.
 - Read a Pi's serial on the Pi:
   `tr -d '\0' < /proc/device-tree/serial-number; echo`
 

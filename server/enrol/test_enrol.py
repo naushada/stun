@@ -163,5 +163,25 @@ class Kamctl(unittest.TestCase):
         self.assertFalse(devices.succeeded(["passwd", "x@y", "p"], 1, missing))
 
 
+
+
+class InviteFlow(Base):
+    def test_invite_code_enrols_once(self):
+        status, out, _ = self.run_tool("invite", "Alice")
+        self.assertEqual(status, 0)
+        serial, code = re.search(r"invite code: (\w+)-(\w+)", out).groups()
+        reply = self.service.enrol(serial, code)
+        self.assertEqual((reply["name"], reply["sip_username"], reply["list_user"]),
+                         ("Alice", serial, serial))
+        self.assertIn("%s@%s" % (serial, DOMAIN), self.accounts)
+        self.service.confirm(serial, reply["sip_password"])
+        self.refused(serial, code)                     # spent
+        self.refused(serial, self.code)                # another invite's code
+        self.service.list_login(serial, reply["list_password"])
+        self.assertEqual(self.run_tool("revoke", serial)[0], 0)
+        with self.assertRaises(enrol.Refused):
+            self.service.list_login(serial, reply["list_password"])
+
+
 if __name__ == "__main__":
     unittest.main()
