@@ -420,6 +420,22 @@ deployment.
 The script also sets `force_rport()`, so replies go to the request's source
 port, and advertises `VPS_IP:5080` so a router's SIP ALG cannot rewrite it.
 
+### UDP or TCP
+
+Kamailio listens on **both** UDP and TCP 5080, so each client picks its own
+transport:
+
+- The repo's `sip-client` and softphone use **UDP** (`local_url` carries
+  `;transport=udp`, and the registrar address has no transport parameter).
+- The **Cisco 7941 phone uses TCP** (`transportLayerProtocol` 4). Its `Via` has
+  no `rport`, so without `force_rport()` Kamailio answered the wrong port and the
+  phone never saw the `401`; and even with it, the reply did not get back over
+  UDP through the home router's NAT. Details and the capture:
+  [cisco-7941/BRINGUP.md](cisco-7941/BRINGUP.md).
+
+Keep both `listen=` lines and open 5080 for udp **and** tcp in every firewall,
+or the phone cannot register.
+
 ### Start order and restarts
 
 By default Kamailio can start before MySQL at boot and stays down after a few
