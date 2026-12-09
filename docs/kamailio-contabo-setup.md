@@ -9,8 +9,33 @@ Staging matches the client's roadmap:
 |-------|--------------|------------------------------|
 | A — minimal | Kamailio registrar (no DB, no auth) | ✅ yes (client has no digest auth yet) |
 | B — auth | MariaDB + digest auth (`auth_db`) | enabled on the server; client supports digest |
-| C — media | RTPEngine + NAT handling | later (media phase) |
+| C — media | rtpengine relay + NAT handling | in use (calls between devices behind one router) |
 | D — TLS | SIPS via Let's Encrypt | later |
+
+**What runs on the server today** is phase B + C plus the services around it
+(next section). Phase A below is the smallest way to try the client, not the
+live setup.
+
+## What runs on the server today
+
+| Piece | Where | Set up by |
+|---|---|---|
+| Kamailio 6.1, UDP/TCP **5080**, digest auth, persistent `usrloc`, `force_rport` | VPS, systemd | [`setup-kamailio-phase-a.sh`](../scripts/setup-kamailio-phase-a.sh) |
+| Start order and restart on failure | systemd drop-in | [`kamailio-restart-policy.sh`](../scripts/kamailio-restart-policy.sh) |
+| rtpengine audio relay, UDP 30000-40000 | VPS | [`add-media-relay.sh`](../scripts/add-media-relay.sh) |
+| Only own-domain callers | `kamailio.cfg` | [`require-login.sh`](../scripts/require-login.sh) |
+| Host name instead of the IP | config files | [`use-domain.sh`](../scripts/use-domain.sh) |
+| Peer list (`/peers.txt`, Cisco directory), Caddy HTTPS on 80/443 | Docker + timer | [server/peerlist](../server/peerlist/README.md) |
+| Device enrolment (`/enrol`), `devices.py`, `cleanup.py` | systemd | [server/enrol](../server/enrol/README.md) |
+
+Accounts live in the `subscriber` table of the `kamailio` database
+(`sudo mysql kamailio -e 'select username, domain from subscriber'`). A device
+that enrols gets its own account and peer-list login; the admin commands are
+`devices.py add | list | rename | revoke | reopen`, and `cleanup.py` removes
+every account of one domain (a fresh start while testing).
+
+Ports to open: 5080 udp/tcp (SIP), 30000-40000 udp (RTP), 80 and 443 tcp (peer
+list, enrolment, certificate). Phase A's 5060 applies only to the minimal config.
 
 Assumptions: Ubuntu 24.04 (`noble`) VPS with a public IPv4 (`VPS_IP` below).
 
@@ -18,7 +43,128 @@ Kamailio is installed from its own apt repository (`deb.kamailio.org`,
 `kamailio61` suite), not from Docker. There is no maintained official Kamailio
 image: `kamailio/kamailio-ci` is frozen at 5.5.2 and has no `latest` tag, so a
 `FROM kamailio/kamailio-ci:latest` build cannot resolve. Docker is used only for
-RTPEngine in phase C.
+the peer list's web server (Caddy); rtpengine is installed from Ubuntu.
+
+---
+
+## Brand-new server, start to finish (with MySQL)
+
+For an empty Ubuntu 24.04 VPS. The MySQL part is done by
+`setup-kamailio-phase-a.sh`; the steps below say what it does, so you can check
+each one.
+
+1. **Base and firewall** — [Phase 0](#phase-0--os-base--docker-for-phase-c), including Docker (the peer list needs it). Allow 5080 udp/tcp, 30000-40000 udp, 80 and 443 tcp.
+2. **Choose the database passwords.** The script ships defaults (`kamailiorw`,
+   `kamailioro`). Edit `DB_RW_PASS` and `DB_RO_PASS` at its top before running.
+3. **Run the script** (this installs MySQL, Kamailio and the MySQL module):
+
+   ```bash
+   scp scripts/setup-kamailio-phase-a.sh VPS_IP:/tmp/
+   ssh VPS_IP 'sudo bash /tmp/setup-kamailio-phase-a.sh VPS_IP'
+   ```
+
+   In order, it:
+   - installs `mysql-server kamailio kamailio-mysql-modules` and starts `mysql`;
+   - writes `/etc/kamailio/kamctlrc` (`DBENGINE=MYSQL`, database `kamailio`, a
+     read-write user for `usrloc`/`kamctl`, a read-only user for `auth_db`);
+   - creates the schema with `kamdbctl create` when no `kamailio` database exists
+     (root reaches MySQL over its socket; no root password is needed);
+   - writes `kamailio.cfg` (old one kept as `.bak.<time>`), opens the ufw ports if
+     ufw is active, runs `kamailio -c` and starts the service.
+
+   It overwrites `kamailio.cfg`, so on a server that is already configured,
+   compare first.
+4. **Check MySQL and Kamailio:**
+
+   ```bash
+   systemctl is-active mysql kamailio
+   sudo mysql -e 'show tables from kamailio' | grep -E 'subscriber|location'
+   ss -ulnp | grep 5080
+   ```
+5. **Start order and restarts:** `sudo bash kamailio-restart-policy.sh`, then
+   `sudo systemctl restart kamailio`. Without it Kamailio can start before MySQL at
+   boot and stay down.
+6. **Accounts** (lower case; the domain is the one in `kamctlrc`):
+
+   ```bash
+   sudo kamctl add alice '<password>'
+   sudo mysql kamailio -e 'select username, domain from subscriber'
+   ```
+
+   The password is stored as `ha1` (what `auth_db` checks, see
+   [Passwords](#passwords-know-which-column-is-checked)).
+7. **Test:** a REGISTER without credentials gets `401`; with the account it gets
+   `200`; `sudo kamctl ul show` lists the binding and
+   `sudo mysql -e 'select username,contact,expires from kamailio.location'` shows
+   it persisted.
+8. **Media relay:** `sudo bash add-media-relay.sh VPS_IP`, restart Kamailio.
+9. **Only own users:** `sudo bash require-login.sh VPS_IP`, restart Kamailio.
+10. **Host name (optional):** do this *before* making real accounts, because
+    `use-domain.sh` makes every account be created again.
+11. **Peer list and enrolment:** [server/peerlist](../server/peerlist/README.md)
+    first, then [server/enrol](../server/enrol/README.md); enrolment creates
+    accounts through `kamctl`, so MySQL must already be running.
+
+Back up the database with `sudo mysqldump kamailio > kamailio.sql` (accounts and
+registrations). The device records are a separate file,
+`/var/lib/softphone-enrol/devices.lua`: back it up too.
+
+---
+
+## Managing devices: reopen, remove
+
+An enrolled device has a record in `/var/lib/softphone-enrol/devices.lua` and a SIP
+account named after its serial (`<serial>@VPS_IP`) in the `subscriber` table.
+Run these on the server; `ENROL_SIP_DOMAIN` is the domain of the accounts:
+
+```bash
+export ENROL_SIP_DOMAIN=VPS_IP
+D=/usr/local/lib/softphone-enrol/devices.py
+sudo -E $D list                                # serial, state (waiting/active/revoked), name
+```
+
+**Reopen** — a device that was reset, reflashed without its saved login, or
+recovered:
+
+```bash
+sudo -E $D reopen SERIAL                       # prints a new activation code, once
+```
+
+This removes the device's old SIP account and registration, then makes a new
+single-use code. The device enters the code on its page and gets a new account
+and new passwords. A lost code is also replaced this way. Only a hash of the
+code is kept, so it cannot be shown again.
+
+**Remove a device** (lost, stolen, retired):
+
+```bash
+sudo -E $D revoke SERIAL                       # deletes its account, refuses enrolment
+sudo -E $D list                                # state is now "revoked"
+```
+
+`revoke` runs `kamctl rm SERIAL@VPS_IP` and `kamctl ul rm SERIAL`, and clears the
+record's code and passwords. The device can no longer register, call or read
+the peer list. If it prints `The SIP account was NOT removed`, `kamctl` failed:
+fix the cause and run `revoke` again.
+
+**Add a new device:** `sudo -E $D add SERIAL "Kitchen"` prints its code.
+**Rename:** `sudo -E $D rename SERIAL "Front desk"`.
+
+To remove a hand-made account (not an enrolled device) such as `alice`:
+
+```bash
+sudo kamctl rm alice@VPS_IP
+sudo kamctl ul rm alice                        # drop its registration now
+sudo mysql kamailio -e 'select username, domain from subscriber'
+```
+
+To remove every account of a domain, see `cleanup.py` in
+[server/enrol](../server/enrol/README.md). The peer list updates by itself; to
+refresh it at once: `sudo systemctl start softphone-peers.service`.
+
+On the device's side, a reflashed Pi keeps its login if the account file was
+saved first (`yocto/pull-account.sh`, then `flash-sd.sh --account`): no reopen is
+needed then.
 
 ---
 
@@ -29,7 +175,8 @@ RTPEngine in phase C.
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y ca-certificates wget gpg
 
-# 2. Docker Engine + Compose plugin (phase C only — skip if not using RTPEngine)
+# 2. Docker Engine + Compose plugin (needed for the peer list's Caddy container;
+#    the rtpengine relay itself is a package, not a container)
 sudo install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
   | sudo tee /etc/apt/keyrings/docker.asc > /dev/null
@@ -59,6 +206,9 @@ then the SIP ports (and port 80 before doing phase D):
 sudo ufw allow OpenSSH
 sudo ufw allow 5060/udp
 sudo ufw allow 5060/tcp
+sudo ufw allow 5080/udp          # phases B-C (the live port)
+sudo ufw allow 5080/tcp
+sudo ufw allow 443/tcp           # peer list, enrolment
 sudo ufw allow 5061/tcp          # SIPS (phase D)
 sudo ufw allow 80/tcp            # Let's Encrypt HTTP-01 (phase D)
 sudo ufw allow 30000:40000/udp   # RTP range (phase C)
@@ -267,6 +417,24 @@ ssh VPS_IP "sudo kamctl add alice '<password>' && sudo kamctl add bob '<password
 Change the default database passwords at the top of the script before a real
 deployment.
 
+The script also sets `force_rport()`, so replies go to the request's source
+port, and advertises `VPS_IP:5080` so a router's SIP ALG cannot rewrite it.
+
+### Start order and restarts
+
+By default Kamailio can start before MySQL at boot and stays down after a few
+quick failures. Install the drop-in once:
+
+```bash
+sudo bash kamailio-restart-policy.sh          # --remove takes it away
+sudo systemctl restart kamailio; ss -ulnp | grep 5080
+```
+
+It starts Kamailio after `network-online.target` and `mysql.service`, restarts
+it 5 s after a failure and never gives up. It does not cure a config error or a
+`listen=` address the server no longer has; the journal says which
+(`journalctl -u kamailio -b`).
+
 ### Settings that matter, and what breaks without them
 
 | Setting | Why | Symptom if wrong |
@@ -394,14 +562,17 @@ A logged registration and call, drawn step by step: [sip-call-flow.md](sip-call-
 ## Full install checklist
 
 - [ ] Ubuntu 24.04, base tooling (`ca-certificates wget gpg`)
-- [ ] (C) Docker Engine + Compose v2
+- [ ] Docker Engine + Compose v2 (peer list's Caddy)
 - [ ] ufw (if enabled): SSH, 5060/udp, 5060/tcp, 5061/tcp, 80/tcp, RTP range
 - [ ] Kamailio 6.1 from `deb.kamailio.org` + `kamailio.cfg` (phase A: no DB/auth)
 - [ ] `kamailio -c` passes; service enabled and listening on 5060 udp/tcp
 - [ ] Verify `sip-client ... -a register` → 200 OK
 - [ ] (B) `mariadb-server` + `kamailio-mysql-modules`, `kamdbctl create`, `kamctl add`
 - [ ] (B) auth settings in the table above + `username`/`password` in client configs
-- [ ] (C) RTPEngine container + `nathelper`/`rtpengine` in config
+- [ ] (B) `kamailio-restart-policy.sh`, then `systemctl restart kamailio`
+- [ ] (C) `add-media-relay.sh` (rtpengine from Ubuntu, not a container) and UDP 30000-40000
+- [ ] `require-login.sh`, and `use-domain.sh` if devices use a host name
+- [ ] Peer list and enrolment services ([peerlist](../server/peerlist/README.md), [enrol](../server/enrol/README.md)); ports 80/443
 - [ ] (D) DNS A record + certbot + `tls.so` + SIPS
 
 ---
