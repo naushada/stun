@@ -21,6 +21,8 @@ return {
 	-- The user part becomes the REGISTER To/AoR; Kamailio needs it to save().
 	registrar = "sip:" .. user .. "@" .. server,
 	username = user,
+	-- The caller's name in From, shown on the callee's phone. Optional.
+	display_name = os.getenv("SIP_DISPLAY_NAME"),
 	-- Never write the password here.
 	password = required("SIP_PASSWORD"),
 

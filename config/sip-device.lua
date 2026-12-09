@@ -21,6 +21,9 @@ return {
     registrar = "sip:" .. server,
     -- Its directory must exist and be writable by the client only.
     account_file = os.getenv("SIP_ACCOUNT_FILE") or "/var/lib/softphone/account.lua",
+    -- The caller's name in From, for an account set by hand (an enrolled device
+    -- sends its own name). Optional.
+    display_name = os.getenv("SIP_DISPLAY_NAME"),
 
     -- Signalling
     local_url = "sip:0.0.0.0:" .. number("SIP_LOCAL_PORT", 5090) .. ";transport=udp",

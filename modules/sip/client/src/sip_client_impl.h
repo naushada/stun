@@ -135,6 +135,10 @@ void send_register(SipClientImpl* impl);
 std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
                                                int rtp_socket);
 
+// The From header of a call, `"Name" <uri>` when there is a name (display_name, or an
+// enrolled device's name); the plain address otherwise. Defined in sip_client.cpp.
+std::string from_with_name(const std::string& from, const std::string& name);
+
 // Defined in control_mode.cpp. True when the event has been dealt with.
 bool control_event(SipClientImpl* impl, nua_event_t event, int status,
                    char const* phrase, nua_handle_t* nh, sip_t const* sip_msg);

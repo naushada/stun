@@ -69,7 +69,7 @@ alice|bob|sip)
   config="sip-$target.lua"
   if [ "$target" = sip ]; then config=sip.lua; fi
   env_file "$target"
-  pass SIP_SERVER SIP_USER SIP_PASSWORD SIP_LOCAL_PORT SIP_LOG_LEVEL \
+  pass SIP_SERVER SIP_USER SIP_DISPLAY_NAME SIP_PASSWORD SIP_LOCAL_PORT SIP_LOG_LEVEL \
        STUN_SERVER RTP_PORT_MIN RTP_PORT_MAX MIC_DEVICE SPEAKER_DEVICE \
        STUN_LOG_BACKEND STUN_LOG_LEVEL
   rec="${REC_DIR:-$repo/run-log}"

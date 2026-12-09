@@ -336,6 +336,21 @@ void send_register(SipClientImpl* impl) {
 
 // Determine the address + port to advertise for `media` in SDP: the STUN-queried
 // reflexive address when enabled, otherwise the configured media_addr.
+// The caller's name in the From header of a call, as `"Name" <uri>`: it is what the
+// callee's phone shows instead of the serial number. Only printable ASCII without a
+// quote or backslash is kept (a name from the server is such a text already), at
+// most 32 characters; nothing left means the plain address.
+std::string from_with_name(const std::string& from, const std::string& name) {
+    std::string clean;
+    for (unsigned char c : name)
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') clean += static_cast<char>(c);
+    clean.erase(0, clean.find_first_not_of(' '));
+    if (clean.size() > 32) clean.resize(32);
+    clean.erase(clean.find_last_not_of(' ') + 1);
+    if (clean.empty()) return from;
+    return "\"" + clean + "\" <" + from + ">";
+}
+
 std::pair<std::string, int> advertise_endpoint(const Config& config, int local_port,
                                                int rtp_socket) {
     std::string addr = config.media_addr.empty() ? "127.0.0.1" : config.media_addr;
@@ -505,11 +520,12 @@ bool SipClient::invite(const std::string& to, const std::string& offer) {
     impl_->auth_attempted = false;
     SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s sdp=%s", to.c_str(),
                   offer.c_str());
+    const std::string from = from_with_name(impl_->config.from, impl_->config.display_name);
     if (offer.empty()) {
-        nua_invite(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
+        nua_invite(impl_->handle, SIPTAG_FROM_STR(from.c_str()),
                    SIPTAG_TO_STR(to.c_str()), TAG_NULL());
     } else {
-        nua_invite(impl_->handle, SIPTAG_FROM_STR(impl_->config.from.c_str()),
+        nua_invite(impl_->handle, SIPTAG_FROM_STR(from.c_str()),
                    SIPTAG_TO_STR(to.c_str()),
                    SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                    SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());

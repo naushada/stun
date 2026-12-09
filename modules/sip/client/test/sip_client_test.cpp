@@ -392,6 +392,20 @@ void test_invite_proxy_auth_and_from() {
     CHECK(server.from.find("alice@127.0.0.1:") == std::string::npos);
 }
 
+// display_name puts the caller's name in the From header of a plain call (not control mode).
+void test_invite_from_has_display_name() {
+    FakeServer server(407, "486 Busy Here");
+    {
+        auto config = auth_config(server, "secret");
+        config.display_name = "Front \"desk\"";  // the quotes are dropped
+        sip::client::SipClient client(config);
+        CHECK(!client.call(server.uri("bob")));
+    }
+    server.stop();
+    // (Sofia writes the header without a space before the "<")
+    CHECK(server.from.find("\"Front desk\"<sip:alice@127.0.0.1") != std::string::npos);
+}
+
 // serve() must outlive its calls: exiting after a BYE unregisters the client.
 // serve() never returns by design, so it runs in a child process.
 void test_serve_survives_calls() {
@@ -462,6 +476,7 @@ int main() {
     test_received_message_is_answered_once();
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
+    test_invite_from_has_display_name();
     test_serve_survives_calls();
     test_interface_ipv4();
     test_local_address_for();
