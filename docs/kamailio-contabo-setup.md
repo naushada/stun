@@ -507,6 +507,73 @@ sudo systemctl restart kamailio     # the script prints this, and how to undo
 The firewall must allow UDP 30000-40000, also in the provider's own firewall if
 there is one.
 
+### How the relay works with the SDP
+
+Kamailio handles the signalling and never touches audio; `rtpengine` handles
+the audio and never sees SIP. They talk over a local control socket
+(`udp:127.0.0.1:2223`, the "ng" protocol), and the only thing that passes
+between them is the SDP body. Each INVITE, 200 OK and ACK that carries SDP
+goes through `rtpengine_manage()`, which asks rtpengine for a rewritten copy.
+
+An SDP says where a device wants to *receive* audio (`c=` address, `m=` port).
+Without the relay, each side's own address is copied to the other side, so the
+devices send audio straight to each other, which fails behind NAT. With the relay,
+each side is given the **server's** address and a server port instead:
+
+```
+Alice (phone/client)          Kamailio  <──ng──>  rtpengine            Bob
+  │ INVITE, SDP: c=A_ip m=A_port │                     │                  │
+  │ ───────────────────────────▶ │ offer(SDP) ────────▶│ reserve a port   │
+  │                              │ ◀──── SDP: c=VPS_IP m=P1                │
+  │                              │ INVITE, SDP: c=VPS_IP m=P1 ───────────▶ │
+  │                              │ ◀─────────── 200 OK, SDP: c=B_ip m=B_port
+  │                              │ answer(SDP) ───────▶│ reserve a port   │
+  │                              │ ◀──── SDP: c=VPS_IP m=P2                │
+  │ ◀─ 200 OK, SDP: c=VPS_IP m=P2│                     │                  │
+  │ ══ audio ══ A ⇄ VPS_IP:P1 ═══╪═════ rtpengine ═════╪═ VPS_IP:P2 ⇄ B ══│
+```
+
+Step by step:
+
+1. **INVITE with SDP (the offer).** `route[RELAY]` calls
+   `rtpengine_manage()` just before `t_relay()`. For a request with SDP that is
+   an *offer*: Kamailio sends the SDP to rtpengine, which reserves a UDP port
+   pair (RTP, RTCP) from 30000-40000 for the caller's leg and returns the SDP
+   with `c=` set to the server's address (`interface` in `rtpengine.conf`) and
+   `m=` set to that port. Kamailio replaces the body and forwards the INVITE to
+   Bob. Bob only ever sees the server's address.
+2. **200 OK with SDP (the answer).** `onreply_route[MANAGE_REPLY]` does the
+   same for the reply: rtpengine reserves a second port pair for Bob's leg and
+   rewrites Bob's SDP, so Alice is told to send to the server too.
+3. **ACK (and UPDATE) with SDP** go through the same call, for a late offer or
+   a changed session.
+4. **Audio.** Alice sends RTP to the server's port P1, Bob to P2. rtpengine
+   learns each device's real address and port from the packets that arrive on
+   its port (rtpengine's default endpoint learning), so a NAT'd device whose
+   SDP holds a private address still works, and forwards
+   every packet from one leg to the other. Without any audio for 60 s
+   (`timeout` in `rtpengine.conf`) the relay for that call ends.
+5. **BYE or CANCEL.** `rtpengine_delete()` frees both ports.
+
+`rtpengine_manage()` picks offer, answer or delete by itself from the message
+type, which is why the configuration needs only these three places. Flags used:
+
+| Flag | Effect |
+|---|---|
+| `replace-origin` | rewrites the `o=` line too, so no device address leaks |
+| `replace-session-connection` | rewrites the session-level `c=` line |
+| `ICE=remove` | strips ICE candidates, so a device cannot negotiate a direct path around the relay |
+
+`rtpengine.conf` has `table = -1`, so packets are copied in user space (no
+kernel module), and `interface` must be the server's real public address:
+that is the address put into every SDP (see "The audio relay keeps the IP
+address" above). The cost is the server's bandwidth.
+
+To see it on a call: capture the signalling and compare the SDP on each side
+(`sudo tcpdump -ni any -A -s0 'port 5080'`: Alice's `c=` line differs from the
+one Bob receives), and `sudo tcpdump -ni any 'udp portrange 30000-40000'` shows
+the audio arriving from one device and leaving to the other.
+
 Status: tested locally with a real call
 ([`scripts/test-media-relay.sh`](../scripts/test-media-relay.sh), Kamailio 5.7,
 no database or passwords). Installed once on a live Kamailio 6.1 server: a
