@@ -9,7 +9,8 @@ the `From` header (`"Kitchen" <sip:SERIAL@SIP_NAME>`), see
 unchanged. The name is not stored in Kamailio: the `subscriber` table has no name
 column, so `kamctl add` cannot take one. An enrolled device gets its name from
 `devices.py add SERIAL "Kitchen"`; a hand-made account has a name only when
-`display_name` is set in its Lua config.
+`display_name` is set in its Lua config (`SIP_DISPLAY_NAME` in `~/.sip/alice.env` for
+`launch.sh alice`, or in `/etc/softphone/softphone.env` on a Pi).
 
 Status: **not yet run on a phone.** The client side has unit tests only. Fill in
 the Result column below when you run it.

@@ -13,7 +13,7 @@ New installation? Start with
 
 | Config file | Variables it reads |
 |---|---|
-| `sip.lua`, `sip-alice.lua`, `sip-bob.lua` | **required:** `SIP_SERVER` (`host:port`), `SIP_PASSWORD`. Optional: `SIP_USER`, `SIP_LOCAL_PORT`, `SIP_LOG_LEVEL`, `STUN_SERVER`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `MIC_DEVICE` (default `tone`), `SPEAKER_DEVICE` (default `wav:/rec/<alice, bob or sip>.wav`) |
+| `sip.lua`, `sip-alice.lua`, `sip-bob.lua` | **required:** `SIP_SERVER` (`host:port`), `SIP_PASSWORD`. Optional: `SIP_USER`, `SIP_DISPLAY_NAME` (the caller's name in `From`), `SIP_LOCAL_PORT`, `SIP_LOG_LEVEL`, `STUN_SERVER`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `MIC_DEVICE` (default `tone`), `SPEAKER_DEVICE` (default `wav:/rec/<alice, bob or sip>.wav`) |
 | `turn.lua` | **required:** `TURN_PASSWORD`. Optional: `TURN_USER`, `TURN_REALM`, `TURN_RELAY_ADDRESS` |
 | `config/*.lua` | see [Production deployment](#production-deployment) |
 
@@ -125,7 +125,7 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `register_refresh_ms` | number | `3600000` | `serve`, `control`: requested lifetime (sent in seconds); re-registers at 80% of it |
 | `register_retry_ms` | number | `5000` | `control`: first wait after a failed REGISTER, then doubled |
 | `register_retry_max_ms` | number | `300000` | `control`: longest wait; used at once after 401, 403 or 407 |
-| `display_name` | string | `""` | `control`: the caller's name in `From` (`"Front desk" <sip:…>`) for an account set by hand; the callee's phone shows it. An enrolled device sends its own name instead. Plain printable characters only, no quote or backslash, at most 32 |
+| `display_name` | string | `""` | `call`, `control`: the caller's name in `From` (`"Front desk" <sip:…>`) for an account set by hand; the callee's phone shows it. An enrolled device sends its own name instead. Plain printable characters only, no quote or backslash, at most 32 |
 | `account_file` | string | `""` | `control`: Lua file where `ACCOUNT` saves the SIP login (owner-readable only). A saved login replaces `username`, `password` and the user in `from` and `registrar` |
 
 ### Media
