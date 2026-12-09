@@ -222,6 +222,8 @@ Frame Model::render() const {
             if (chosen) frame.fill(0, row * 8, kWidth, 8, true);
             frame.text(1, row * 8, clean(text[i], 21), 1, chosen);
         }
+        // What the buttons do, on the last row (the list and a note stop before it).
+        if (screen_ == Screen::Ready && !peers_.empty()) frame.text(1, 56, "Up/Down  A: call", 1);
     }
     return frame;
 }

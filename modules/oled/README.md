@@ -15,7 +15,7 @@ code is not tried, and the default pin numbers are from memory (see below).
 |---|---|---|
 | Connecting | the bridge is not there yet (retried every 2 s) | |
 | Set up | Wi-Fi to choose, activation needed, login needed, cannot register: "Open the page on the device" | |
-| Ready | the list of phones, five rows, the chosen one lit | Up, Down choose; Select or A call |
+| Ready | the list of phones, five rows, the chosen one lit; the last row says `Up/Down  A: call` | Up, Down choose; Select or A call |
 | Calling, Ringing | the name of the phone | B or Select cancel |
 | Incoming call | the caller's name (double size), else the address | A or Select accept, B decline |
 | In a call | the name | B or Select hang up |

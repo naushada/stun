@@ -172,6 +172,19 @@ int main() {
     Model j = ready();
     j.press(Button::Down, t0);
     CHECK(j.render() != f_ready);                                   // moving the choice shows
+    // The Ready screen shows what the buttons do on its last row, only when there is a phone to call
+    auto last_row_lit = [](const Frame& f) {
+        for (int y = 56; y < 64; ++y)
+            for (int x = 0; x < 128; ++x)
+                if (f.pixel(x, y)) return true;
+        return false;
+    };
+    CHECK(last_row_lit(f_ready));
+    CHECK(!last_row_lit(Model{}.render()));                         // offline: no hint
+    CHECK(last_row_lit(f_in));                                      // incoming has its own hint there
+    Model long_list = ready();
+    for (int k = 0; k < 6; ++k) long_list.press(Button::Down, t0 + std::chrono::seconds(k));
+    CHECK(last_row_lit(long_list.render()));
     // clean()
     CHECK_EQ(clean("abc", 2), std::string("ab"));
     CHECK_EQ(clean("a\nb", 9), std::string("a?b"));
