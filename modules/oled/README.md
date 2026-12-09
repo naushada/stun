@@ -6,8 +6,8 @@ bonnet. Task 9 of [softphone/WEB-UI.md](../../softphone/WEB-UI.md). It is a clie
 `GET /peers` (the list) and sends `POST /command`. The SIP client and the bridge are not changed.
 
 **Status:** the program is built and tested in the container (unit tests, and an end to end test
-with a fake bridge and fake buttons). It has **not been run on the bonnet**: the I2C and GPIO
-code is not tried, and the default pin numbers are from memory (see below).
+with a fake bridge and fake buttons), and **has been run on a Pi 3B with the bonnet** (2026-12-09,
+see "Tried on the Pi" below). The screen, A and B work; the joystick's pins are still to be found.
 
 ## Screens and buttons
 
@@ -67,6 +67,41 @@ see `journalctl -u softphone-oled`. The script is tested by `scripts/test-softph
 itself is not tried on a Pi.
 
 To use the bonnet: `SOFTPHONE_OLED=1` in `softphone.env`, then `systemctl restart softphone softphone-oled`.
+
+## Tried on the Pi
+
+Pi 3B, image built on 2026-12-09, the bonnet on the 40-pin header (joystick end over the SD card end).
+
+| Check | Result |
+|---|---|
+| `/dev/i2c-1` after boot | **missing** in the first image: the bus was on (`dtparam=i2c_arm=on`) but the `i2c-dev` module was not loaded. `modprobe i2c-dev` made it appear. Fixed in the recipe (`/etc/modules-load.d/softphone-i2c.conf`), not yet seen in a fresh image |
+| `i2cdetect -y 1` | the screen answers at `3c` |
+| Panel type | an **SSD1306**: the text is sharp, not shifted, no noise at the edge. No SH1106 support is needed |
+| Orientation | upright with the joystick on the left and A, B on the right, with no `OLED_FLIP` |
+| Service | `softphone-oled` connects to the bridge ("connected to the bridge on port 8080"). It restarts every 15 s until `/dev/i2c-1` exists, so the missing node did no harm beyond a delay |
+| Screens seen | "Set up" (Wi-Fi screen waiting), then "Ready" with the list |
+| Button A (GPIO 5) | placed a call to the chosen phone |
+| Button B (GPIO 6) | cancelled it |
+| Joystick Up, Down, Select (17, 22, 4) | **not confirmed**. Down showed nothing because the list held one phone. Select did nothing for the person trying it. Find the real pins with `gpiomon` (below) |
+
+Find the joystick's pins: stop the service (it holds the lines), watch the candidates, press each direction,
+and start the service again:
+
+```sh
+systemctl stop softphone-oled
+gpiomon -c gpiochip0 -e falling -b pull-up 4 5 6 17 22 23 27     # libgpiod 2.x: options before the lines
+systemctl start softphone-oled
+```
+
+Then set the numbers in `/etc/softphone/softphone.env` as `OLED_GPIO_LINES=up,down,select,a,b` (for example
+`OLED_GPIO_LINES=17,22,4,5,6`) and restart `softphone-oled`, so that no rebuild is needed to try them. Once
+they are known, change the default in `softphone-oled-run` and `main.cpp`.
+
+Other things met on the way:
+- A **5 W phone charger** gave one `undervoltage` event at boot. The Pi 3B needs 5 V 2.5 A.
+- The Wi-Fi screen cannot be answered on the bonnet: with no Ethernet and no `--wifi-ssid` at flash time, a
+  new device cannot be set up. `flash-sd.sh` puts the password in with `--wifi-psk-file FILE`;
+  `WIFI_PSK=... sudo ./flash-sd.sh` does **not** work, because `sudo` drops the variable and the script asks.
 
 ## Looking at the screens without the bonnet
 

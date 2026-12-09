@@ -19,7 +19,9 @@ It narrows [hardware-options.md](hardware-options.md) to the parts in hand (2026
 
 ## Order of work, one at a time
 
-1. **OLED bonnet and USB headset** (the software is written; needs the new image on the Pi). Build and flash
+1. **OLED bonnet and USB headset** (**partly done, 2026-12-09:** the screen works and buttons A and B place
+   and cancel a call; the joystick pins and the headset audio are still to be checked. Results in
+   [modules/oled/README.md](../modules/oled/README.md), "Tried on the Pi"). Build and flash
    the image, then: `cat /proc/asound/cards` lists `USB-Audio` as card 0; the page opens; the bonnet shows
    `3c` in `i2cdetect -y 1`; check the button pins and the screen's orientation; a call both ways with the
    Cisco phone. *Done when:* a call is placed and answered with the bonnet and heard both ways.

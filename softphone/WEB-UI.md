@@ -136,7 +136,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
    GPIO inputs, and the bonnet has a reset pin. Take the pin numbers from Adafruit's guide
    for product 3531 and write them down in this file before coding. Three parts, each
    finished before the next:
-   - **9a. The image** (**set in the distro conf, not built or tried**). Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
+   - **9a. The image** (**built and tried: the bus is on, the screen answers at 3c; `i2c-dev` had to be loaded by hand, fixed in the recipe and not yet seen in an image**). Turn on I2C in the Yocto image (`dtparam=i2c_arm=on` in
      `config.txt`, the `i2c-dev` module, `i2c-tools` for debugging). *Done when:* on the
      Pi with the bonnet, `i2cdetect -y 1` shows the screen. Needs the Pi and the bonnet.
    - **9b. The program** (**built and tested in the container; not run on the bonnet**; `modules/oled`, C++, `oled-ui`). Draws with a built-in font,
@@ -151,7 +151,7 @@ prompt in [`tasks/`](tasks) (`scripts/llm-task.py`); none has been written yet.
      The drawing and the view logic are pure functions with unit tests; a fake SSE server
      and fake buttons test the rest in the container, with no hardware. *Done when:* the
      tests pass and a frame can be written to a file for a look on the Mac.
-   - **9c. On the Pi** (**files done, script tested; the service not tried on a Pi**). A systemd service starts `oled-ui` after the bridge. A device with
+   - **9c. On the Pi** (**tried on a Pi 3B: the screen shows the states, A places a call and B cancels it; the joystick's pins and the sound are not yet checked**). A systemd service starts `oled-ui` after the bridge. A device with
      the bonnet sets `SOFTPHONE_AUTOANSWER=0` (the OLED is not a display that
      `softphone-run` can detect); the image sets it when the service is enabled. *Done when:*
      a call from the Cisco phone shows the caller and is accepted with button A, and a
