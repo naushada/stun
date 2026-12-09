@@ -16,6 +16,7 @@ SRC_URI = " \
     file://softphone-oled.service \
     file://journald-softphone.conf \
     file://softphone-audio.conf \
+    file://softphone-i2c.conf \
 "
 S = "${WORKDIR}/stun-src"
 
@@ -55,10 +56,14 @@ do_install:append() {
     install -d ${D}${sysconfdir}/modprobe.d
     install -m 0644 ${WORKDIR}/softphone-audio.conf ${D}${sysconfdir}/modprobe.d/softphone-audio.conf
 
+    # Load i2c-dev at boot, so that /dev/i2c-1 exists (the OLED bonnet).
+    install -d ${D}${sysconfdir}/modules-load.d
+    install -m 0644 ${WORKDIR}/softphone-i2c.conf ${D}${sysconfdir}/modules-load.d/softphone-i2c.conf
+
     # A log that survives reboots, at a bounded size.
     install -d ${D}${sysconfdir}/systemd/journald.conf.d
     install -m 0644 ${WORKDIR}/journald-softphone.conf ${D}${sysconfdir}/systemd/journald.conf.d/softphone.conf
 }
 
-FILES:${PN} += "${datadir}/stun ${sysconfdir}/softphone ${libexecdir} ${systemd_system_unitdir} ${sysconfdir}/systemd ${sysconfdir}/modprobe.d"
+FILES:${PN} += "${datadir}/stun ${sysconfdir}/softphone ${libexecdir} ${systemd_system_unitdir} ${sysconfdir}/systemd ${sysconfdir}/modprobe.d ${sysconfdir}/modules-load.d"
 CONFFILES:${PN} += "${sysconfdir}/softphone/softphone.env"
