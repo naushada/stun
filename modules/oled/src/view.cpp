@@ -15,6 +15,16 @@ std::string rest_of(std::string_view line) {
     return sp == std::string_view::npos ? "" : std::string(line.substr(sp + 1));
 }
 
+// The "kind" of the page's Wi-Fi view: {"kind":"list",...}. Empty if there is none.
+std::string kind_of(std::string_view json) {
+    const std::string_view key = "\"kind\":\"";
+    const auto at = json.find(key);
+    if (at == std::string_view::npos) return "";
+    const auto from = at + key.size();
+    const auto to = json.find('"', from);
+    return to == std::string_view::npos ? "" : std::string(json.substr(from, to - from));
+}
+
 }  // namespace
 
 std::string clean(std::string_view text, std::size_t max) {
@@ -53,7 +63,8 @@ void Model::event(std::string_view line, Clock::time_point now) {
     const std::string rest = rest_of(line);
     stream_ = true;
     if (word == "WIFI") {
-        wifi_up_ = rest.find("\"kind\":\"done\"") == std::string::npos;
+        wifi_kind_ = kind_of(rest);
+        wifi_up_ = wifi_kind_ != "done";
         settle();
     } else if (word == "REGISTERED") {
         registered_ = true;
@@ -141,6 +152,12 @@ std::vector<std::string> Model::press(Button button, Clock::time_point now) {
             commands.push_back("CALL " + peers_[selected_].uri);
             last_press_ = now;
         }
+    } else if (screen_ == Screen::Setup) {
+        // The Wi-Fi list is waiting for an answer: A skips Wi-Fi (the network is already up another way).
+        if (wifi_up_ && wifi_kind_ == "list" && button == Button::A && !guarded(now)) {
+            commands.push_back("WIFI choose skip");
+            last_press_ = now;
+        }
     } else if (screen_ == Screen::Calling || screen_ == Screen::Ringing || screen_ == Screen::Connected) {
         if ((button == Button::B || button == Button::Select) && !guarded(now)) {
             commands.push_back("HANGUP");
@@ -165,8 +182,17 @@ std::vector<std::string> Model::lines() const {
             out = {"Softphone", "Connecting..."};
             break;
         case Screen::Setup:
-            out = {"Set up", wifi_up_ ? "Choose the Wi-Fi" : (setup_.empty() ? "Starting..." : setup_),
-                   "Open the page on", "the device to go on"};
+            if (wifi_up_ && (wifi_kind_ == "auto" || wifi_kind_ == "waiting")) {
+                out = {"Set up", "Connecting Wi-Fi...", "Please wait"};
+            } else if (wifi_up_ && wifi_kind_ == "list") {
+                out = {"Set up", "Wi-Fi not chosen", "A: skip Wi-Fi", "Or open the page on", "the device to choose"};
+            } else if (wifi_up_ && wifi_kind_ == "password") {
+                out = {"Set up", "Wi-Fi password", "Open the page on", "the device to type it"};
+            } else if (wifi_up_) {
+                out = {"Set up", "Wi-Fi setup", "Open the page on", "the device to go on"};
+            } else {
+                out = {"Set up", setup_.empty() ? "Starting..." : setup_, "Open the page on", "the device to go on"};
+            }
             break;
         case Screen::Ready: {
             out.push_back("Ready");

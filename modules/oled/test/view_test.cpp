@@ -47,7 +47,18 @@ int main() {
     m.connected(true);
     CHECK(m.screen() == Screen::Setup);  // up, but not registered yet
     m.event("WIFI {\"kind\":\"list\",\"title\":\"Choose\"}", t0);
-    CHECK(m.screen() == Screen::Setup && m.lines()[1] == "Choose the Wi-Fi");
+    CHECK(m.screen() == Screen::Setup && m.lines()[1] == "Wi-Fi not chosen");
+    // A skips Wi-Fi while the list waits; a second press right after is held back
+    auto skip = m.press(Button::A, t0);
+    CHECK(skip.size() == 1 && skip[0] == "WIFI choose skip");
+    CHECK(m.press(Button::A, t0).empty());
+    CHECK(m.press(Button::Up, t0 + 5s).empty() && m.press(Button::B, t0 + 5s).empty());
+    m.event("WIFI {\"kind\":\"auto\",\"title\":\"Connecting to Wi-Fi\"}", t0);
+    CHECK(m.lines()[1] == "Connecting Wi-Fi...");
+    CHECK(m.press(Button::A, t0 + 5s).empty());  // nothing to skip while it connects
+    m.event("WIFI {\"kind\":\"password\"}", t0);
+    CHECK(m.lines()[1] == "Wi-Fi password" && m.press(Button::A, t0 + 5s).empty());
+    m.event("WIFI {\"kind\":\"list\"}", t0);
     m.event("WIFI {\"kind\":\"done\"}", t0);
     m.event("NEED_CODE Activation needed", t0);
     CHECK(m.screen() == Screen::Setup && m.lines()[1] == "Activation needed");

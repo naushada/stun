@@ -37,7 +37,8 @@ public:
     void event(std::string_view line, Clock::time_point now);
     // The body of GET /peers: lines "sip:uri name"; other lines are ignored.
     void set_peers(std::string_view body);
-    // A button press. Returns the commands to POST to /command, in order.
+    // A button press. Returns the commands to POST to /command, in order. A command that
+    // starts with "WIFI " is an answer of the Wi-Fi screen: the rest is POSTed to /wifi.
     std::vector<std::string> press(Button button, Clock::time_point now);
 
     Screen screen() const { return screen_; }
@@ -57,7 +58,8 @@ private:
     std::string who_;         // the caller, or the peer being called
     std::string note_;        // "Call ended: ...", "Error: ..."
     std::string setup_;       // why the page is needed
-    bool wifi_up_ = false;    // the Wi-Fi screen of the page is up
+    bool wifi_up_ = false;    // the Wi-Fi screen of the page is up (any kind but done)
+    std::string wifi_kind_;   // its kind: auto, waiting, list, password or done
     bool registered_ = false;
     bool stream_ = false;
     Clock::time_point last_press_{};

@@ -66,7 +66,9 @@ std::string Bridge::peers() {
 
 bool Bridge::command(const std::string& line) {
     int status = 0;
-    request("POST", "/command", line, status);
+    // "WIFI <answer>" is an answer of the Wi-Fi screen, not a command for the client.
+    if (line.compare(0, 5, "WIFI ") == 0) request("POST", "/wifi", line.substr(5), status);
+    else request("POST", "/command", line, status);
     return status >= 200 && status < 300;
 }
 

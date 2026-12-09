@@ -99,7 +99,7 @@ they are known, change the default in `softphone-oled-run` and `main.cpp`.
 
 Other things met on the way:
 - A **5 W phone charger** gave one `undervoltage` event at boot. The Pi 3B needs 5 V 2.5 A.
-- The Wi-Fi screen cannot be answered on the bonnet: with no Ethernet and no `--wifi-ssid` at flash time, a
+- The Wi-Fi screen can be skipped on the bonnet (**A** while the list waits, which posts `choose skip` to the bridge's `/wifi`), but a network cannot be chosen or a password typed there. While the device connects, the screen says so. Not yet tried on the Pi. Before that, it could not be answered at all: with no Ethernet and no `--wifi-ssid` at flash time, a
   new device cannot be set up. `flash-sd.sh` puts the password in with `--wifi-psk-file FILE`;
   `WIFI_PSK=... sudo ./flash-sd.sh` does **not** work, because `sudo` drops the variable and the script asks.
 
