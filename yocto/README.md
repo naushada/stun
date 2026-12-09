@@ -122,6 +122,27 @@ save it from the running device before flashing, and put it on the new card:
   `revoke` for it, the saved login no longer works: use the new activation code on the page instead.
 - It can be combined with `--wifi-ssid`.
 
+### If the seeds did not reach the card
+
+`flash-sd.sh` reads each seed back after writing it and ends with a summary (`Wi-Fi seed: written`,
+`Account: written`). If a seed you asked for is missing it says so and exits with an error; the card still
+boots, without the Wi-Fi or the login. Earlier versions could stop at that step with no message at all (macOS
+had not yet seen the card's partitions). You do not have to reflash: put the seed on the running Pi and reboot.
+The Pi uses it at the next boot and removes it.
+
+```sh
+# Wi-Fi (the password from a file outside the repository; the seed holds a derived key, not the password)
+WIFI_SSID=MyNetwork WIFI_COUNTRY=IN WIFI_PSK="$(head -n 1 ~/.wifi-pw)" python3 -I wifi-seed.py \
+  | ssh root@<pi-address> 'cat > /boot/wifi-seed.conf && sync'
+# the saved login (see "Keep a device's login")
+python3 -I account-seed.py ~/softphone-<name>.lua | ssh root@<pi-address> 'cat > /boot/account-seed.lua && sync'
+ssh root@<pi-address> reboot
+```
+
+A network that shows `[TEMP-DISABLED]` in `wpa_cli -i wlan0 list_networks`, with `WRONG_KEY` in
+`journalctl -u wpa_supplicant@wlan0`, was given a wrong password: write the seed again.
+With `sudo`, a variable on the command line is dropped: use `--wifi-psk-file`, or `sudo WIFI_PSK=... ./flash-sd.sh`.
+
 ## 4. Without `flash-sd.sh`: by hand
 
 Only if the script does not work for you. **Every command below needs the right

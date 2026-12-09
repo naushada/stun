@@ -33,7 +33,7 @@
 #
 # Internal and system disks are refused unless --force. Uses sudo.
 
-set -euo pipefail
+set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MACHINE="${MACHINE:-raspberrypi3-64}"
@@ -43,7 +43,20 @@ IMAGES_DIR="$SCRIPT_DIR/build/$MACHINE/images/$MACHINE"
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log_section() { echo -e "\n${GREEN}═══ $1 ═══${NC}"; }
 log_info()    { echo -e "${YELLOW} → $1${NC}"; }
-log_error()   { echo -e "${RED}ERROR: $1${NC}" >&2; }
+ERROR_SHOWN=0
+log_error()   { ERROR_SHOWN=1; echo -e "${RED}ERROR: $1${NC}" >&2; }
+
+# A command that fails under "set -e" ends the script. Say so, with the line, unless an
+# error message was already printed: a flash must never stop without a word.
+LAST_FAIL_LINE=""
+trap 'LAST_FAIL_LINE=$LINENO' ERR
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$ERROR_SHOWN" -eq 0 ]; then
+        echo -e "${RED}ERROR: flash-sd.sh stopped with exit status $rc (line ${LAST_FAIL_LINE:-?}) and no other message.${NC}" >&2
+        echo -e "${RED}       The card may be half written; do not use it. Run again.${NC}" >&2
+      fi' EXIT
+
+# shellcheck source=flash-seeds-lib.sh
+. "$SCRIPT_DIR/flash-seeds-lib.sh"
 
 # Print the header comment block (everything from line 2 up to the first
 # non-comment line), with the leading "# " stripped.
@@ -145,8 +158,16 @@ if [ -n "$WIFI_SSID" ]; then
     fi
     if [ -z "${WIFI_PSK:-}" ]; then
         printf "  Wi-Fi password for '%s' (not shown): " "$WIFI_SSID" >&2
-        read -rs WIFI_PSK < /dev/tty || { echo >&2; log_error "No terminal to ask for the password; set WIFI_PSK."; exit 1; }
+        read -rs WIFI_PSK < /dev/tty || { echo >&2; log_error "No terminal to ask for the password; use --wifi-psk-file or WIFI_PSK (after sudo: sudo WIFI_PSK=... ./flash-sd.sh)."; exit 1; }
         echo >&2
+        printf "  Type it again to be sure: " >&2
+        read -rs WIFI_PSK2 < /dev/tty || { echo >&2; log_error "No terminal to ask for the password."; exit 1; }
+        echo >&2
+        if [ "$WIFI_PSK" != "$WIFI_PSK2" ]; then
+            unset WIFI_PSK WIFI_PSK2
+            log_error "The two passwords differ. Nothing was written."; exit 1
+        fi
+        unset WIFI_PSK2
     fi
     if ! WIFI_SEED_TEXT="$(WIFI_SSID="$WIFI_SSID" WIFI_PSK="$WIFI_PSK" WIFI_COUNTRY="$WIFI_COUNTRY" python3 -I "$SCRIPT_DIR/wifi-seed.py")"; then
         log_error "Wi-Fi settings rejected."; exit 1
@@ -368,40 +389,12 @@ if [ "$NO_VERIFY" -ne 1 ]; then
 fi
 
 # ── 3.5 Seeds on the FAT boot partition (the first partition) ──────────
+# Each seed is read back after it is written. A seed that was asked for and is not on the card
+# stops the script with an error: the card boots, but without the Wi-Fi or the login.
+SEED_WIFI="not asked"; SEED_ACCOUNT="not asked"; SEEDS_OK=1
 if [ -n "$WIFI_SSID" ] || [ -n "$ACCOUNT_FILE" ]; then
     log_section "Writing the seeds to the boot partition"
-    sync
-    BOOT_MNT=""
-    if [ "$OS" = "Darwin" ]; then
-        diskutil mountDisk "$DEV" >/dev/null 2>&1 || true
-        diskutil mount "${DEV}s1" >/dev/null 2>&1 || true
-        BOOT_MNT="$(diskutil info "${DEV}s1" 2>/dev/null | awk -F: '/Mount Point/{sub(/^[ \t]+/,"",$2); print $2; exit}')"
-        WRITE=(tee)
-        UNMOUNT_BOOT=(diskutil unmount "${DEV}s1")
-    else
-        sudo partprobe "$DEV" 2>/dev/null || true
-        BOOTPART="$(lsblk -rno NAME,LABEL "$DEV" 2>/dev/null | awk '$2=="boot"{print "/dev/"$1; exit}')"
-        [ -n "$BOOTPART" ] || BOOTPART="$(lsblk -rno NAME "$DEV" 2>/dev/null | sed -n '2p' | sed 's|^|/dev/|')"
-        BOOT_MNT="$(mktemp -d)"
-        sudo mount "$BOOTPART" "$BOOT_MNT" 2>/dev/null || BOOT_MNT=""
-        WRITE=(sudo tee)
-        UNMOUNT_BOOT=(sudo umount "$BOOTPART")
-    fi
-    if [ -z "$BOOT_MNT" ] || [ ! -d "$BOOT_MNT" ]; then
-        log_error "Could not mount the boot partition. The image is written without the Wi-Fi settings and the account."
-    else
-        if [ -n "$WIFI_SSID" ]; then
-            printf '%s\n' "$WIFI_SEED_TEXT" | "${WRITE[@]}" "$BOOT_MNT/wifi-seed.conf" >/dev/null
-            log_info "Wrote wifi-seed.conf (network '$WIFI_SSID')."
-        fi
-        if [ -n "$ACCOUNT_FILE" ]; then
-            printf '%s\n' "$ACCOUNT_SEED_TEXT" | "${WRITE[@]}" "$BOOT_MNT/account-seed.lua" >/dev/null
-            log_info "Wrote account-seed.lua (device '$ACCOUNT_NAME')."
-        fi
-        sync
-        "${UNMOUNT_BOOT[@]}" >/dev/null 2>&1 || true
-        [ "$OS" = "Darwin" ] || rmdir "$BOOT_MNT" 2>/dev/null || true
-    fi
+    write_seeds || SEEDS_OK=0
 fi
 
 # ── 4. Flush + eject ──────────────────────────────────────────────────
@@ -409,6 +402,15 @@ log_section "Flushing"
 sync
 "${EJECT[@]}" 2>/dev/null || true
 
+echo ""
+echo "  Image      : written$([ "$NO_VERIFY" -eq 1 ] && echo ' (not verified)' || echo ' and verified')"
+echo "  Wi-Fi seed : $SEED_WIFI"
+echo "  Account    : $SEED_ACCOUNT"
+if [ "$SEEDS_OK" -ne 1 ]; then
+    log_error "A seed you asked for is NOT on the card. The Pi will boot without it."
+    log_error "Run the flash again, or put the seed on the running Pi (see yocto/README.md)."
+    exit 1
+fi
 log_info "Done. $DEV is flashed and safe to remove."
 echo ""
 echo "  Boot the Pi with a network cable, then:  ssh root@<pi-ip>"
