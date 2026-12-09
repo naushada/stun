@@ -43,6 +43,9 @@ struct Config {
     // Control mode: where ACCOUNT saves the login. A saved one replaces
     // username/password and the user in from/registrar. Empty = no ACCOUNT.
     std::string account_file;
+    // Control mode: the caller's name in the From header of a call, for an account set
+    // by hand. An enrolled device's own name takes its place. Empty = plain From.
+    std::string display_name;
     bool log_hex = false; // add each SIP message's exact bytes to the debug log
 };
 

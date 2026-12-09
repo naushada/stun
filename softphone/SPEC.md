@@ -147,7 +147,8 @@ print goes to stderr.
 - A call from an enrolled device carries its name as the caller's display name in the
   `From` header (`"Kitchen"<sip:<serial>@server>`), so the callee's phone shows the
   name, not the serial number. Only plain printable characters are sent (no quote or
-  backslash), at most 32. An account set by hand has no name, and `From` stays plain.
+  backslash), at most 32. An account set by hand has no name unless `display_name` is set in the Lua config
+  (an enrolled device's own name wins); without either, `From` stays plain.
 - A call that has had no audio packet from the peer for 30 s is ended: the client
   sends `BYE` and reports `ENDED no audio from peer`. This covers a hang-up
   (`BYE`) that never arrived. Set `media_timeout_ms` in the Lua config to change

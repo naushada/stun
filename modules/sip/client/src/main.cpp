@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
     config.auto_answer = cfg.boolean("auto_answer").value_or(false);
 
     config.account_file = cfg.string("account_file").value_or("");
+    config.display_name = cfg.string("display_name").value_or("");
     config.log_hex = cfg.boolean("log_hex").value_or(false);
 
     // Per-module log levels, e.g. log_level = { sip = "debug" }. "debug" on

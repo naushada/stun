@@ -125,6 +125,7 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `register_refresh_ms` | number | `3600000` | `serve`, `control`: requested lifetime (sent in seconds); re-registers at 80% of it |
 | `register_retry_ms` | number | `5000` | `control`: first wait after a failed REGISTER, then doubled |
 | `register_retry_max_ms` | number | `300000` | `control`: longest wait; used at once after 401, 403 or 407 |
+| `display_name` | string | `""` | `control`: the caller's name in `From` (`"Front desk" <sip:…>`) for an account set by hand; the callee's phone shows it. An enrolled device sends its own name instead. Plain printable characters only, no quote or backslash, at most 32 |
 | `account_file` | string | `""` | `control`: Lua file where `ACCOUNT` saves the SIP login (owner-readable only). A saved login replaces `username`, `password` and the user in `from` and `registrar` |
 
 ### Media

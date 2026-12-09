@@ -337,7 +337,8 @@ public:
            std::chrono::milliseconds retry_max = 300s,
            const std::string& account_file = "",
            std::chrono::milliseconds media_timeout = 30s,
-           std::chrono::milliseconds ring_timeout = 30s, bool auto_answer = false) {
+           std::chrono::milliseconds ring_timeout = 30s, bool auto_answer = false,
+           const std::string& display_name = "") {
         framework::UdpSocket probe(AF_INET);
         probe.bind(0);
         const uint16_t port = bound_port(probe);
@@ -355,6 +356,7 @@ public:
         config.ring_timeout = ring_timeout;
         config.auto_answer = auto_answer;
         config.account_file = account_file;
+        config.display_name = display_name;
         if (!account_file.empty()) config.from = "sip:127.0.0.1";  // no user yet
         if (!account_file.empty()) config.registrar = "sip:127.0.0.1:" + peer.uri("x").substr(peer.uri("x").rfind(':') + 1);
         if (!password.empty()) {
@@ -793,6 +795,31 @@ void test_no_caller_name_without_a_device() {
     CHECK_EQ(client.event(), "ENDED hung up");
 }
 
+// display_name in the config names an account set by hand; an enrolled device keeps its own.
+void test_caller_name_from_config() {
+    Peer peer;
+    Client client(peer, "", 5s, 300s, "", 30s, 30s, false, "Front \"desk\"");
+    connect(client, peer);
+    // (Sofia writes the header without a space before the "<"; the quotes are dropped)
+    CHECK_EQ(peer.invite_from().substr(0, 14), "\"Front desk\"<s");
+    client.send("HANGUP");
+    CHECK_EQ(client.event(), "ENDED hung up");
+
+    AccountDir account;
+    Peer enrolling(needs("sipPass123"));
+    Client device(enrolling, "", 200ms, 400ms, account.file, 30s, 30s, false, "Config name");
+    CHECK_EQ(device.event(), "NEED_ACCOUNT");
+    device.send(kEnrol);  // name "Front desk"
+    CHECK_EQ(device.event(), "REGISTERED");
+    CHECK_EQ(device.event(), "DEVICE listPass456 sipPass123 Front desk");
+    device.send("CALL " + enrolling.uri("bob"));
+    CHECK_EQ(device.event(), "RINGING");
+    CHECK_EQ(device.event(), "CONNECTED");
+    CHECK_EQ(enrolling.invite_from().substr(0, 12), "\"Front desk\"");
+    device.send("HANGUP");
+    CHECK_EQ(device.event(), "ENDED hung up");
+}
+
 void test_unusable_account_file() {
     AccountDir account;
     if (std::FILE* f = std::fopen(account.file.c_str(), "w")) {
@@ -1075,6 +1102,7 @@ int main() {
     test_first_account();
     test_saved_account();
     test_enrolled_device();
+    test_caller_name_from_config();
     test_unusable_account_file();
     test_account_without_a_file();
     test_account_password_not_logged();

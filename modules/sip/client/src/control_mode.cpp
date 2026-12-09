@@ -403,7 +403,8 @@ struct ControlSession {
         impl->call_auth_attempted = false;
         impl->abandoning = false;
         SIP_LOG_DEBUG("sip", "SIP OUT INVITE target=%s sdp=%s", to.c_str(), offer.c_str());
-        const std::string from = from_with_name(impl->config.from, device ? device->name : "");
+        const std::string from = from_with_name(impl->config.from,
+                                                device ? device->name : impl->config.display_name);
         nua_invite(impl->call_handle, SIPTAG_FROM_STR(from.c_str()),
                    SIPTAG_TO_STR(to.c_str()), SIPTAG_CONTENT_TYPE_STR("application/sdp"),
                    SIPTAG_PAYLOAD_STR(offer.c_str()), TAG_NULL());
