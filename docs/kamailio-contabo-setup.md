@@ -507,6 +507,113 @@ sudo systemctl restart kamailio     # the script prints this, and how to undo
 The firewall must allow UDP 30000-40000, also in the provider's own firewall if
 there is one.
 
+### NAT types: what is handled, and how
+
+Two things cross a NAT: the SIP signalling and the RTP audio. They are handled
+differently. A NAT is described by how it **maps** a device's port and how it
+**filters** inbound packets:
+
+| NAT type | Mapping | Inbound filter | STUN-learned address valid for the peer? | Direct (no relay) | With the relay |
+|---|---|---|---|---|---|
+| **Full cone** | same public port for every destination | none: anyone may send to it | yes | works | works |
+| **Address-restricted cone** | same public port for every destination | only from IPs the device has sent to | yes | works once both sides have sent | works |
+| **Port-restricted cone** | same public port for every destination | only from IP:port pairs the device has sent to | yes | works once both sides have sent | works |
+| **Symmetric** | **a new public port per destination** | only from that destination | **no**: the port seen by the STUN server is not the one the peer sees | **fails** | **works** (the relay follows the packets' real source) |
+| **Two devices behind one router** | (any) | (any) | the peer's public address is this same router | **fails** unless the router loops packets back (hairpin NAT), which many do not | **works** (tested: a two-minute call, audio both ways) |
+
+Highlights:
+
+- **Cone NATs** (the first three rows) are what most home routers are. The
+  client's STUN query on its RTP socket gives a public address that stays valid
+  for every peer, and its first outbound RTP packet opens the filter. Direct
+  audio works, apart from a possible clipped start (see below).
+- **Symmetric NAT** cannot work direct: the port in the SDP is wrong for the
+  peer. The relay is the answer, because rtpengine ignores the SDP address and
+  sends to wherever the device's packets actually come from.
+- **The relay is on in this deployment**, so all five cases are handled by it.
+  Only the cases marked *tested* were run on a real call; **symmetric NAT has not
+  been tried on a live call**, so the claim for it rests on how rtpengine works,
+  not on a capture.
+- Without the relay, only the cone rows are supported. There is no TURN fallback
+  in the softphone.
+
+How the client and server cooperate:
+
+| Layer | Mechanism | Where |
+|---|---|---|
+| SIP, reply path | `force_rport()`: replies go to the request's source port, for clients with no `rport` in `Via` (the Cisco 7941) | `kamailio.cfg` |
+| SIP, contact | `fix_nated_register()` / `fix_nated_contact()` store and use the public address, not the private one in `Contact` | `kamailio.cfg` |
+| SIP, mapping kept open | OPTIONS pings every 25 s to a NAT'd device (`nat_bflag` 6, `sipping_bflag` 7); the Cisco phone is moved to TCP, see [UDP or TCP](#udp-or-tcp) | `kamailio.cfg` |
+| SIP, advertised address | `advertise VPS_IP:5080`, so a router's SIP ALG cannot rewrite it | `kamailio.cfg` |
+| RTP, learn the public address | STUN query on the RTP socket itself, before the INVITE | `sip-client` |
+| RTP, reply to the real source | symmetric RTP in oRTP (replies go where packets come from, not the SDP address) | `sip-client` |
+| RTP, relay | rtpengine on the public address, learning each device's real endpoint | server |
+
+Direct audio between cone-NAT devices starts only when each side has sent a
+packet, because each device's router admits the peer's packets after the device's
+own first outbound one. Both sides do that as soon as they have the other's
+endpoint, but the callee's first packets can reach the caller's router before
+the 200 OK reaches the caller: the start of the call can be clipped by a
+fraction of a second. The same can happen through the relay: it forwards the
+callee's first packets to the caller's router before the caller has sent
+anything to the relay. This has not been measured.
+
+#### Worked example: what each router's table holds
+
+Example addresses only (documentation ranges). Caller **A** is `192.168.1.10`
+behind router A (public `203.0.113.5`); callee **B** is `192.168.2.20` behind
+router B (public `198.51.100.7`); the STUN server is `192.0.2.50:19302` and the
+relay `192.0.2.10`. A's RTP socket is port 33441, B's is 40010. A router keeps
+one entry per flow: *inside address ↔ outside port*, plus the remote addresses
+it will accept replies from. An entry is created only by a packet going
+**out**; one with no traffic is removed after a time that depends on the router
+(typically 30 s to a few minutes).
+
+**Direct audio, cone NAT (port-restricted, the strict case)**
+
+| Step | Packet | Router action | Entry after it |
+|---|---|---|---|
+| 1 | A's RTP socket → STUN `192.0.2.50:19302` (before the INVITE) | router A creates an entry, picks outside port 50001 | A: `192.168.1.10:33441 ↔ 203.0.113.5:50001`, accepts from `192.0.2.50:19302` |
+| 2 | STUN reply tells A its public endpoint | passes (it is a reply) | A puts `c=203.0.113.5 m=50001` in the INVITE |
+| 3 | B answers: its RTP socket → STUN | router B creates an entry | B: `192.168.2.20:40010 ↔ 198.51.100.7:60002`, accepts from STUN; B puts `c=198.51.100.7 m=60002` in the 200 OK |
+| 4 | **B's first RTP**: `192.168.2.20:40010` → `203.0.113.5:50001` | router B rewrites the source to `198.51.100.7:60002` and adds A to the accepted list | B: now also accepts from `203.0.113.5:50001` |
+| 5 | that packet arrives at router A | outside port 50001 exists, but A has not sent to B: **dropped** (a full cone NAT would forward it) | A: unchanged |
+| 6 | the 200 OK reaches A, which sends **its first RTP**: `192.168.1.10:33441` → `198.51.100.7:60002` | router A rewrites the source to `203.0.113.5:50001` and adds B to the accepted list | A: now also accepts from `198.51.100.7:60002` |
+| 7 | that packet arrives at router B | B accepts from `203.0.113.5:50001`, rewrites the destination to `192.168.2.20:40010`, forwards | B hears A |
+| 8 | B's next RTP → `203.0.113.5:50001` | router A now accepts from `198.51.100.7:60002`: forwards to `192.168.1.10:33441` | A hears B |
+
+Step 5 is the clipped start: B's first packets are lost until A has sent one.
+From step 8 on, audio flows both ways, and each packet keeps its entry alive.
+
+**Direct audio, symmetric NAT at A**
+
+| Step | Packet | Entry created at router A |
+|---|---|---|
+| 1 | A → STUN | `192.168.1.10:33441 ↔ 203.0.113.5:50001`, **only for STUN** |
+| 2 | A is told `203.0.113.5:50001` and advertises it | |
+| 3 | B sends to `203.0.113.5:50001` | no entry for B's address: **dropped** |
+| 4 | A sends to B (`198.51.100.7:60002`) | a **new** entry with a **different** port: `192.168.1.10:33441 ↔ 203.0.113.5:50002`, for B only |
+| 5 | B receives it from `203.0.113.5:50002`, not `:50001` | B can answer to the source it sees (symmetric RTP), which works if B's NAT is a cone type and B's client does it |
+
+If both sides are symmetric, neither side's advertised port is the one the other
+is let through on, and direct audio fails. The softphone does reply to the
+source it sees; a third-party phone may not.
+
+**Through the relay (the deployment)**
+
+| Step | Packet | Router A's entry |
+|---|---|---|
+| 1 | A → STUN, then the INVITE SDP is rewritten to the relay's port P2 | `…33441 ↔ 203.0.113.5:50001`, accepts from STUN |
+| 2 | A's first RTP → `192.0.2.10:P2` (from the 200 OK) | the entry (or, behind a symmetric NAT, a new one with another outside port) now accepts from `192.0.2.10:P2` |
+| 3 | rtpengine receives it from `203.0.113.5:<outside port>` and notes that as A's real endpoint | |
+| 4 | rtpengine sends B's audio from `192.0.2.10:P2` to that endpoint | accepted: it is exactly the address A sent to |
+
+B's side is the same with the relay's other port P1. The relay's own address is
+public, so it needs no entry anywhere; each device's router only ever sees
+traffic to and from `192.0.2.10`. The outside port the router chose does not
+matter, because the relay uses the one it saw, not the one in the SDP. That is
+why a symmetric NAT and two devices behind one router both work through it.
+
 ### How the relay works with the SDP
 
 Kamailio handles the signalling and never touches audio; `rtpengine` handles
