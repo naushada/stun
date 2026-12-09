@@ -1,14 +1,15 @@
 # Kamailio on a Contabo VPS — deploy guide
 
 Purpose: run Kamailio as a SIP registrar/proxy on the VPS, in stages, so the
-`sip-client` in this repo can REGISTER and (later) place calls against it.
+`sip-client` and the softphone in this repo can REGISTER and place calls
+against it.
 
-Staging matches the client's roadmap:
+The stages build on each other; the server runs B and C today:
 
-| Phase | What you get | Needed by the client today? |
+| Phase | What you get | Status |
 |-------|--------------|------------------------------|
-| A — minimal | Kamailio registrar (no DB, no auth) | ✅ yes (client has no digest auth yet) |
-| B — auth | MariaDB + digest auth (`auth_db`) | enabled on the server; client supports digest |
+| A — minimal | Kamailio registrar (no DB, no auth) | first try-out only; any client can register, no password |
+| B — auth | MySQL + digest auth (`auth_db`), persistent registrations | in use; the client supports digest |
 | C — media | rtpengine relay + NAT handling | in use (calls between devices behind one router) |
 | D — TLS | SIPS via Let's Encrypt | later |
 
@@ -53,7 +54,7 @@ For an empty Ubuntu 24.04 VPS. The MySQL part is done by
 `setup-kamailio-phase-a.sh`; the steps below say what it does, so you can check
 each one.
 
-1. **Base and firewall** — [Phase 0](#phase-0--os-base--docker-for-phase-c), including Docker (the peer list needs it). Allow 5080 udp/tcp, 30000-40000 udp, 80 and 443 tcp.
+1. **Base and firewall** — optionally `harden-host.sh <admin-user> <public-key> --docker --sip` (key-only SSH, ufw, fail2ban; its `--sip` opens 5060, not 5080, so add `sudo ufw allow 5080/udp`, `5080/tcp` and `443/tcp` yourself). Otherwise [Phase 0](#phase-0--os-base--docker-for-the-peer-list), including Docker (the peer list needs it). Allow 5080 udp/tcp, 30000-40000 udp, 80 and 443 tcp.
 2. **Choose the database passwords.** The script ships defaults (`kamailiorw`,
    `kamailioro`). Edit `DB_RW_PASS` and `DB_RO_PASS` at its top before running.
 3. **Run the script** (this installs MySQL, Kamailio and the MySQL module):
@@ -168,7 +169,7 @@ needed then.
 
 ---
 
-## Phase 0 — OS base (+ Docker for phase C)
+## Phase 0 — OS base (+ Docker for the peer list)
 
 ```bash
 # 1. Update and install base tooling
@@ -211,7 +212,7 @@ sudo ufw allow 5080/tcp
 sudo ufw allow 443/tcp           # peer list, enrolment
 sudo ufw allow 5061/tcp          # SIPS (phase D)
 sudo ufw allow 80/tcp            # Let's Encrypt HTTP-01 (phase D)
-sudo ufw allow 30000:40000/udp   # RTP range (phase C)
+sudo ufw allow 30000:40000/udp   # RTP range (phase C, in use)
 sudo ufw enable
 sudo ufw status
 ```
@@ -337,23 +338,20 @@ minimum.
 
 ### Verify from the sip-client
 
-Point the client's `registrar` at the VPS and REGISTER:
-
-```lua
--- sip.lua (client side)
-return {
-    from      = "sip:alice@example.com",  -- no-auth: domain is not checked
-    -- The user part is required: the client puts `registrar` verbatim in the
-    -- REGISTER To header, and Kamailio derives the AoR from To — a To with no
-    -- user part (e.g. "sip:203.0.113.5") makes save("location") fail.
-    registrar = "sip:alice@VPS_IP",       -- e.g. sip:alice@203.0.113.5
-    local_port = 5090,
-}
-```
+The repo's `sip.lua` takes the server and password from the environment (see
+the [README](../README.md#prerequisites-new-installation)): `SIP_SERVER` as `host:port` and
+`SIP_PASSWORD`; `SIP_USER` is optional (default `alice`). The client stops
+without a password, so give it any value against this no-auth phase-A server:
 
 ```bash
-sip-client -c sip.lua -a register     # expect "registered (200)" in its logs
+printf 'SIP_SERVER=VPS_IP:5060\nSIP_PASSWORD=unused\n' > ~/.sip/alice.env
+./scripts/launch.sh alice                  # expect "registered (200)" in its logs
 ```
+
+`registrar` becomes `sip:alice@VPS_IP:5060`. The user part is required: the
+client puts `registrar` verbatim in the REGISTER To header, and Kamailio
+derives the AoR from To — a To with no user part (e.g. `sip:203.0.113.5`) makes
+`save("location")` fail.
 
 On the server, `journalctl -u kamailio -f` should show the REGISTER and a 200 OK.
 
@@ -361,7 +359,7 @@ On the server, `journalctl -u kamailio -f` should show the REGISTER and a 200 OK
 
 ## Verification log
 
-Captured with `log_level = { sip = "debug" }` in `sip.lua`, client in serve
+A phase-A capture (no password, port 5060, before digest auth was added). Captured with `log_level = { sip = "debug" }` in `sip.lua`, client in serve
 mode (`./scripts/run.sh sip -a serve`) against Kamailio 6.1.6 on the VPS. The
 logger emits one JSON object per line; the `message` field carries the
 direction and the full SIP text, with the digest `response` masked. With
@@ -399,14 +397,16 @@ client log.
 
 ---
 
-## Phase B — digest auth (MariaDB/MySQL + auth_db)
+## Phase B — digest auth (MySQL + auth_db)
 
 `scripts/setup-kamailio-phase-a.sh` installs this (despite its name): Kamailio
 on port 5080 with persistent `usrloc`, digest auth, NAT handling and flood
 protection. Its generated config passes `kamailio -c` on 6.1.6. It has **not**
-been run end to end, and it was rebuilt from parts of the live server's config,
-so compare the two before running it on a configured server: it overwrites
-`/etc/kamailio/kamailio.cfg` (keeping a `.bak` copy).
+been run end to end on a bare server, and it was rebuilt from parts of the live
+server's config, so compare the two before running it on
+a configured server: it overwrites `/etc/kamailio/kamailio.cfg` (keeping a
+`.bak.<time>` copy). Run on a new server, it also installs MySQL and creates the
+database: see [Brand-new server](#brand-new-server-start-to-finish-with-mysql).
 
 ```bash
 scp scripts/setup-kamailio-phase-a.sh VPS_IP:/tmp/
@@ -563,11 +563,11 @@ A logged registration and call, drawn step by step: [sip-call-flow.md](sip-call-
 
 - [ ] Ubuntu 24.04, base tooling (`ca-certificates wget gpg`)
 - [ ] Docker Engine + Compose v2 (peer list's Caddy)
-- [ ] ufw (if enabled): SSH, 5060/udp, 5060/tcp, 5061/tcp, 80/tcp, RTP range
-- [ ] Kamailio 6.1 from `deb.kamailio.org` + `kamailio.cfg` (phase A: no DB/auth)
-- [ ] `kamailio -c` passes; service enabled and listening on 5060 udp/tcp
-- [ ] Verify `sip-client ... -a register` → 200 OK
-- [ ] (B) `mariadb-server` + `kamailio-mysql-modules`, `kamdbctl create`, `kamctl add`
+- [ ] ufw (if enabled): SSH, 5080/udp+tcp (5060 only for phase A, 5061 for D), 80/tcp, 443/tcp, RTP range 30000-40000/udp
+- [ ] Kamailio 6.1 from `deb.kamailio.org` + `kamailio.cfg` (phase A: no DB/auth; B: `setup-kamailio-phase-a.sh` does this and the MySQL setup)
+- [ ] `kamailio -c` passes; service enabled and listening on 5080 (phase A: 5060) udp/tcp
+- [ ] Verify the client registers → `registered (200)` (`./scripts/launch.sh alice`)
+- [ ] (B) `mysql-server` + `kamailio-mysql-modules`, `kamdbctl create`, `kamctl add`
 - [ ] (B) auth settings in the table above + `username`/`password` in client configs
 - [ ] (B) `kamailio-restart-policy.sh`, then `systemctl restart kamailio`
 - [ ] (C) `add-media-relay.sh` (rtpengine from Ubuntu, not a container) and UDP 30000-40000
