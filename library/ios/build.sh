@@ -191,6 +191,6 @@ step mbedtls build_mbedtls
 step bctoolbox build_bctoolbox
 step ortp build_ortp
 step sofia build_sofia
-step stun build_stun
+build_stun  # always: cmake rebuilds only what changed
 echo "== libraries built in $PREFIX"
 package
