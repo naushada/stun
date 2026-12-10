@@ -60,6 +60,19 @@ class Served(Base):
     def enrol(self, code=None, serial=SERIAL, **kw):
         return self.post("/enrol", {"serial": serial, "code": code or self.code}, **kw)
 
+    def auth(self, user, password, address="198.51.100.1", header=None):
+        connection = Connection(self.socket)
+        value = header if header is not None else "Basic " + base64.b64encode(
+            ("%s:%s" % (user, password)).encode()).decode()
+        headers = {"X-Client-Address": address}
+        if value:
+            headers["Authorization"] = value
+        connection.request("GET", "/auth/list", headers=headers)
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        return response
+
 
 class Requests(Served):
     def test_enrol_and_confirm(self):
@@ -120,19 +133,6 @@ class Requests(Served):
 
 
 class ListAuth(Served):
-    def auth(self, user, password, address="198.51.100.1", header=None):
-        connection = Connection(self.socket)
-        value = header if header is not None else "Basic " + base64.b64encode(
-            ("%s:%s" % (user, password)).encode()).decode()
-        headers = {"X-Client-Address": address}
-        if value:
-            headers["Authorization"] = value
-        connection.request("GET", "/auth/list", headers=headers)
-        response = connection.getresponse()
-        response.read()
-        connection.close()
-        return response
-
     def test_device_login(self):
         password = self.enrol()[1]["list_password"]
         for _ in range(100):  # fetching is not limited

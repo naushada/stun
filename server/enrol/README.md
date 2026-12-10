@@ -38,7 +38,7 @@ first. Copy `server/enrol` and `server/peerlist` to the VPS, then:
 ```bash
 cd ~/enrol
 sudo install -d /usr/local/lib/softphone-enrol
-sudo install -m 755 devices.py enrol.py service.py cleanup.py /usr/local/lib/softphone-enrol/
+sudo install -m 755 devices.py enrol.py service.py cleanup.py sip_logins.py /usr/local/lib/softphone-enrol/
 sudo install -m 644 softphone-enrol.service /etc/systemd/system/
 echo 'ENROL_SIP_DOMAIN=VPS_IP' | sudo tee /etc/softphone-enrol.env
 sudo systemctl daemon-reload
@@ -111,6 +111,32 @@ sudo -E /usr/local/lib/softphone-enrol/cleanup.py --delete --yes  # no question 
 - After it, a device that was enrolled has no account and a dead code. Add it again
   (`devices.py add <serial> "<name>"`) and enter the new code on its page. The peer list
   refreshes by itself; to refresh it at once: `sudo systemctl start softphone-peers.service`.
+
+## Peer list with the SIP login
+
+A phone (or anyone) can fetch `/device/peers.txt` with HTTP basic login set to **a SIP
+account's user name and password**: the same ones it registers with. There is no second
+password to type, and revoking an account (or changing its password) closes the list too.
+A device's own list login still works, and its SIP login too.
+
+How it works: Caddy's `forward_auth` on `/device/peers.txt` (already in the Caddyfile) asks
+`/auth/list`, which checks the login. For a SIP login it compares `md5(user:domain:password)` with
+the `ha1` Kamailio keeps for the account, read with `kamctl db show subscriber` (the same
+command `cleanup.py` uses) and kept for 30 seconds. Wrong guesses count against the caller's
+address as before (5 in a row, then a 15-minute wait for that address and user). If Kamailio
+cannot be read the answer is `503`, not a refusal. Passwords are never logged or stored.
+
+Check it on the VPS (this part has been tried only with stand-in tables in the tests):
+
+```bash
+sudo kamctl db show subscriber | head -3        # the header must have username, domain and ha1
+curl -s -o /dev/null -w '%{http_code}\n' -u alice:RIGHT_PASSWORD https://yourname.duckdns.org/device/peers.txt   # 200
+curl -s -o /dev/null -w '%{http_code}\n' -u alice:wrong https://yourname.duckdns.org/device/peers.txt            # 401
+sudo journalctl -u softphone-enrol -n 5         # shows refused/unavailable, never a password
+```
+
+If `kamctl` does not show an `ha1` column (Kamailio is set to keep plain passwords only),
+the service answers `503` and says so in the log.
 
 ## The service
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The enrolment service: POST /enrol and /confirm on a local socket, and
-GET /auth/list, by which the web server checks a device's peer list login.
+GET /auth/list, by which the web server checks a peer list login: a device's own, or any
+SIP account's user name and password.
 
 Only the web server may reach the socket. It must pass the device's address in
 X-Client-Address, which the limits are counted by.
@@ -19,6 +20,7 @@ import time
 
 import devices
 import enrol
+import sip_logins
 
 BODY_LIMIT = 1024
 PER_MINUTE = 30      # requests from one address
@@ -108,22 +110,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self.answer(400, {"error": "bad request"})
         user, password = basic(self.headers.get("Authorization"))
-        known = user is not None and devices.SERIAL.fullmatch(user.lower())
+        known = user is not None and sip_logins.USER.fullmatch(user.lower())
         label = user.lower() if known else "?"
         wait = self.server.limits.allow(address, label, count_it=False)
         if wait:
             return self.answer(429, {"error": "wait"}, {"Retry-After": str(wait)})
         try:
-            self.server.service.list_login(user, password)
+            if not self.good_login(user, password):
+                raise enrol.Refused()
         except enrol.Refused:
             self.server.limits.failed(address, label, count_request=True)
             self.note(label, address, "refused")
             return self.answer(401, {"error": "refused"},
                                {"WWW-Authenticate": 'Basic realm="softphone"'})
-        except (devices.Problem, OSError) as e:
+        except (devices.Problem, sip_logins.Unavailable, OSError) as e:
             self.note(label, address, "unavailable %s" % type(e).__name__)
             return self.answer(503, {"error": "unavailable"})
         self.answer(200, {})  # not logged: every device asks all the time
+
+    def good_login(self, user, password):
+        """A device's own list login, or a SIP login of the domain."""
+        if user is None:
+            return False
+        if devices.SERIAL.fullmatch(user.lower()):
+            try:
+                self.server.service.list_login(user, password)
+                return True
+            except enrol.Refused:
+                pass  # a device may also use its SIP login
+        sip = self.server.sip
+        return sip is not None and sip.check(user, password)
 
     def do_POST(self):
         if self.path not in self.FIELDS:
@@ -189,9 +205,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, service, limits):
+    def __init__(self, path, service, limits, sip=None):
         self.service = service
         self.limits = limits
+        self.sip = sip  # sip_logins.SipLogins: lets any SIP account fetch the peer list
         if os.path.exists(path):
             os.unlink(path)  # left by an earlier run
         old = os.umask(0o117)  # owner and group only, from the start
@@ -210,7 +227,8 @@ def main():
     args = parser.parse_args()
     if not args.domain:
         parser.error("give the SIP domain: --domain or ENROL_SIP_DOMAIN")
-    with Server(args.socket, enrol.Service(args.file, args.domain), Limits()) as server:
+    sip = sip_logins.SipLogins(args.domain)
+    with Server(args.socket, enrol.Service(args.file, args.domain), Limits(), sip) as server:
         server.serve_forever()
 
 
