@@ -23,7 +23,13 @@ constexpr auto kStartWait = 10s;
 
 bool make_pipe(int fds[2]) {
     if (::pipe(fds) != 0) return false;
-    for (int i = 0; i < 2; ++i) ::fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    for (int i = 0; i < 2; ++i) {
+        ::fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+#ifdef F_SETNOSIGPIPE
+        // writing to a pipe nobody reads any more must fail with EPIPE, not kill the app
+        ::fcntl(fds[i], F_SETNOSIGPIPE, 1);
+#endif
+    }
     return true;
 }
 

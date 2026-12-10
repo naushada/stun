@@ -20,7 +20,9 @@ typedef struct sip_phone sip_phone;
 sip_phone* sip_phone_start(const char* config_path);
 
 /* Write command lines here ("CALL sip:bob@host\n", "ACCOUNT user password\n"...).
- * A line ends in '\n' only. Valid until sip_phone_stop; do not close it. */
+ * A line ends in '\n' only. Valid until sip_phone_stop; do not close it.
+ * Once the client has stopped a write fails with EPIPE; on Apple systems that does not
+ * raise SIGPIPE, elsewhere the caller should ignore SIGPIPE. */
 int sip_phone_command_fd(const sip_phone* phone);
 
 /* Read event lines from here ("REGISTERED\n", "INCOMING sip:...\n"...). Blocking;
