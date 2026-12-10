@@ -19,6 +19,7 @@
 #include <sofia-sip/sip_protos.h>
 #include <sofia-sip/sip_status.h>
 #include <sofia-sip/sip_tag.h>
+#include <sofia-sip/sresolv.h>
 #include <sofia-sip/tport_tag.h>
 #include <sofia-sip/su.h>
 #include <sofia-sip/su_alloc.h>
@@ -414,6 +415,8 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
                                 NUTAG_URL(impl_->url),
                                 NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
+                                TAG_IF(!impl_->config.resolv_conf.empty(),
+                                       SRESTAG_RESOLV_CONF(impl_->config.resolv_conf.c_str())),
                                 TAG_IF(!impl_->trace.path.empty(),
                                        TPTAG_DUMP(impl_->trace.path.c_str())),
                                 TAG_NULL());
@@ -425,6 +428,8 @@ SipClient::SipClient(Config config) : impl_(std::make_unique<SipClientImpl>()) {
                                 reinterpret_cast<nua_magic_t*>(impl_.get()),
                                 NUTAG_MEDIA_ENABLE(0),
                                 NUTAG_OUTBOUND("no_natify no_options_keepalive no_validate"),
+                                TAG_IF(!impl_->config.resolv_conf.empty(),
+                                       SRESTAG_RESOLV_CONF(impl_->config.resolv_conf.c_str())),
                                 TAG_IF(!impl_->trace.path.empty(),
                                        TPTAG_DUMP(impl_->trace.path.c_str())),
                                 TAG_NULL());

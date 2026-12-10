@@ -46,6 +46,9 @@ struct Config {
     // The caller's name in the From header of a call (call and control modes), for an
     // account set by hand. An enrolled device's own name takes its place. Empty = plain From.
     std::string display_name;
+    // A resolv.conf-style file for the DNS servers. Empty = the system's /etc/resolv.conf.
+    // Needed where that file does not exist (an iOS app writes its own).
+    std::string resolv_conf;
     bool log_hex = false; // add each SIP message's exact bytes to the debug log
 };
 

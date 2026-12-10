@@ -155,6 +155,7 @@ public:
         stop_ = true;
         if (thread_.joinable()) thread_.join();
     }
+    uint16_t port() const { return port_; }
     std::string uri(const std::string& user) const {
         return "sip:" + user + "@127.0.0.1:" + std::to_string(port_);
     }
@@ -406,6 +407,85 @@ void test_invite_from_has_display_name() {
     CHECK(server.from.find("\"Front desk\"<sip:alice@127.0.0.1") != std::string::npos);
 }
 
+// A DNS server on port 53 that answers every A query with 127.0.0.1 (AAAA: no answer).
+class FakeDns {
+public:
+    bool start() {
+        fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(53);
+        if (fd_ < 0 || ::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) return false;
+        timeval tv{0, 100000};
+        ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        thread_ = std::thread([this] { serve(); });
+        return true;
+    }
+    ~FakeDns() {
+        stop_ = true;
+        if (thread_.joinable()) thread_.join();
+        if (fd_ >= 0) ::close(fd_);
+    }
+    int queries = 0;
+
+private:
+    void serve() {
+        unsigned char buf[512];
+        while (!stop_) {
+            sockaddr_in from{};
+            socklen_t len = sizeof from;
+            const ssize_t n = ::recvfrom(fd_, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
+            if (n < 17) continue;
+            ++queries;
+            ssize_t q = 12;  // end of the name, then type and class
+            while (q < n && buf[q] != 0) q += buf[q] + 1;
+            const ssize_t question_end = q + 5;
+            if (question_end > n) continue;
+            const int type = (buf[q + 1] << 8) | buf[q + 2];
+            std::string reply(reinterpret_cast<char*>(buf), static_cast<size_t>(question_end));
+            reply[2] = static_cast<char>(0x81);  // response, recursion desired
+            reply[3] = static_cast<char>(0x80);  // recursion available, no error
+            reply[6] = 0; reply[7] = (type == 1) ? 1 : 0;  // answers
+            reply[8] = reply[9] = reply[10] = reply[11] = 0;
+            if (type == 1) {
+                const unsigned char answer[] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1};
+                reply.append(reinterpret_cast<const char*>(answer), sizeof answer);
+            }
+            ::sendto(fd_, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&from), len);
+        }
+    }
+    int fd_ = -1;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+// resolv_conf: the DNS servers come from the named file, not /etc/resolv.conf. A made-up
+// host name resolves only through the file, so the call reaches the server only if it is used.
+void test_resolv_conf_option() {
+    FakeDns dns;
+    if (!dns.start()) {
+        std::printf("SKIP resolv_conf: cannot bind UDP port 53 (needs root)\n");
+        return;
+    }
+    const std::string path = "/tmp/sip_client_test_resolv.conf";
+    if (FILE* f = std::fopen(path.c_str(), "w")) {
+        std::fputs("nameserver 127.0.0.1\n", f);
+        std::fclose(f);
+    }
+    FakeServer server(407, "486 Busy Here");
+    {
+        auto config = auth_config(server, "secret");
+        config.resolv_conf = path;
+        sip::client::SipClient client(config);
+        CHECK(!client.call("sip:bob@dns-test.invalid:" + std::to_string(server.port())));
+    }
+    server.stop();
+    std::remove(path.c_str());
+    CHECK(dns.queries > 0);
+    CHECK(server.accepted == 1);
+}
+
 // serve() must outlive its calls: exiting after a BYE unregisters the client.
 // serve() never returns by design, so it runs in a child process.
 void test_serve_survives_calls() {
@@ -477,6 +557,7 @@ int main() {
     test_message_proxy_auth_and_from();
     test_invite_proxy_auth_and_from();
     test_invite_from_has_display_name();
+    test_resolv_conf_option();
     test_serve_survives_calls();
     test_interface_ipv4();
     test_local_address_for();

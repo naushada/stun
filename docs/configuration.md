@@ -127,6 +127,7 @@ An unrecognised value falls back to `stderr` / `notice`.
 | `register_retry_max_ms` | number | `300000` | `control`: longest wait; used at once after 401, 403 or 407 |
 | `display_name` | string | `""` | `call`, `control`: the caller's name in `From` (`"Front desk" <sip:…>`) for an account set by hand; the callee's phone shows it. An enrolled device sends its own name instead. Plain printable characters only, no quote or backslash, at most 32 |
 | `account_file` | string | `""` | `control`: Lua file where `ACCOUNT` saves the SIP login (owner-readable only). A saved login replaces `username`, `password` and the user in `from` and `registrar` |
+| `resolv_conf` | string | `""` | all: a resolv.conf-style file with the DNS servers (`nameserver 1.2.3.4` lines). Empty uses `/etc/resolv.conf`. Set it where that file does not exist: the iOS app writes one with the phone's DNS servers. |
 
 ### Media
 
