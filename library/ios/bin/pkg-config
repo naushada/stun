@@ -1,0 +1,7 @@
+#!/bin/sh
+# Everything is linked statically, so ask for the private libraries too.
+for p in /opt/homebrew/bin/pkg-config /opt/homebrew/bin/pkgconf /usr/local/bin/pkg-config /usr/local/bin/pkgconf; do
+    [ -x "$p" ] && exec "$p" --static "$@"
+done
+echo "pkg-config not found: brew install pkgconf" >&2
+exit 127

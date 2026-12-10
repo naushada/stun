@@ -30,3 +30,4 @@
 
 # ctags index at the repository root
 /tags
+library/ios/build/

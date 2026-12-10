@@ -13,6 +13,12 @@ if(APPLE)
         "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # miniaudio uses AVAudioSession on iOS: its Objective-C headers need Objective-C++
+    set_source_files_properties(src/audio_device.cpp PROPERTIES COMPILE_OPTIONS "-x;objective-c++")
+    target_link_libraries(sip_audio PUBLIC "-framework AVFoundation" "-framework Foundation")
+endif()
+
 add_executable(audio-test test/audio_test.cpp)
 target_link_libraries(audio-test PRIVATE sip_audio)
 add_test(NAME audio COMMAND audio-test)
