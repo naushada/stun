@@ -20,7 +20,7 @@ Changes made for iOS, all in the build script or behind `CMAKE_SYSTEM_NAME STREQ
 - Sofia-SIP: the macOS-only network-change notification (SystemConfiguration) is
   switched off; the file's own stub is used.
 - bctoolbox: its iOS app-extension framework target is skipped.
-- Lua: `os.execute` always fails (`system()` is unavailable on iOS).
+- Lua: `os.execute` always fails and reports no shell (`system()` is unavailable on iOS).
 - `modules/sip/audio`: `audio_device.cpp` is compiled as Objective-C++ and links
   AVFoundation, because miniaudio uses AVAudioSession there.
 

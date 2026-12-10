@@ -116,7 +116,7 @@ build_lua() {
     unpack lua.tgz lua
     cd "$BUILD/lua"
     # iOS marks system() unavailable: os.execute is not needed on a phone
-    sed -i '' 's/stat = l_system(cmd);/stat = -1;/' src/loslib.c
+    sed -i '' 's/stat = l_system(cmd);/stat = (cmd == NULL) ? 0 : -1;/' src/loslib.c
     make -C src -j"$JOBS" CC="$CC" AR="$AR rcu" RANLIB="$RANLIB" MYCFLAGS="$FLAGS -DLUA_USE_POSIX" \
         MYLDFLAGS="$LDFLAGS" liblua.a
     mkdir -p "$PREFIX/include"
