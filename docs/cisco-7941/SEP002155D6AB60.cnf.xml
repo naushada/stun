@@ -98,7 +98,9 @@
         <name>SIP_USER</name>
         <displayName>SIP_USER</displayName>
         <autoAnswer>
-          <autoAnswerEnabled>2</autoAnswerEnabled>
+          <!-- 0 = ring and wait for a person; 2 = answer by itself on the speaker (for tests
+               with nobody at the phone) -->
+          <autoAnswerEnabled>0</autoAnswerEnabled>
         </autoAnswer>
         <callWaiting>3</callWaiting>
         <authName>SIP_USER</authName>
