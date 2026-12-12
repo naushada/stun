@@ -36,4 +36,6 @@ print(text.replace(">SIP_USER<", ">" + escape(os.environ["SIP_USER"]) + "<")
           .replace(">DIRECTORY_URL<", ">" + escape(os.environ["DIRECTORY_URL"]) + "<"), end="")
 PY
 sudo chmod 644 "$dest"
+# the config's <dialTemplate>: without this file the phone logs "TFTP dialplan.xml error"
+sudo install -m 644 dialplan.xml /private/tftpboot/dialplan.xml
 xmllint --noout "$dest" && echo "installed $dest (directory $url); restart the phone (Settings, then **#**)"

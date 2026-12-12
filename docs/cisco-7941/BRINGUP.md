@@ -226,7 +226,9 @@ on the bottom line of the screen.
 | `callManager` `sipPort`, line `port` | `5080` | Kamailio's port |
 | `voipControlPort` | `5060` | The phone's **own** listening port, not the server's |
 | `transportLayerProtocol` | `4` = TCP (`2` = UDP) | UDP replies did not get back through the router's NAT. Confirmed by `Contact: …;transport=tcp`. Cisco does not document the values; this is from a capture. |
-| line `proxy` | `USECALLMANAGER` | Server comes from the `callManager` block |
+| line `proxy` | the server's DNS name | The phone **still registers under the server's IP** whatever the names say (see "Domain of the registration" in §9); the name is kept so the config reads right |
+| `dialTemplate` | `dialplan.xml` (one rule, `*`, 3 s timeout) | The file must be in the TFTP folder, or the phone logs "TFTP dialplan.xml error". `install-config.sh` copies it |
+| line `autoAnswerEnabled` | `0` | Ring and wait for a person (`2` answers by itself on the speaker) |
 | codec, DTMF | `g711ulaw`, RFC 2833 (`avt`, payload 101) | |
 | time zone, NTP | India Standard Time, `162.159.200.1` | The phone takes an **IP address** here, not a host name. With `pool.ntp.org` its clock stayed at January 2017. With the IP it showed the right date and time (checked 2026-12-07). `sntp 162.159.200.1` from the LAN answers. |
 | directory | `<directoryURL>http://<host>:8080/directory.xml</directoryURL>` (child of `<device>`) | Returns a `CiscoIPPhoneMenu`; its item points at a `CiscoIPPhoneDirectory`. The phone adds it as item 4 of Directories. See [DIRECTORY.md](DIRECTORY.md). |
@@ -339,6 +341,34 @@ passwd`, then re-run `install-config.sh`), and tftpd off except at phone start
 
 ## 9. Diagnosing
 
+### Domain of the registration (found 2026-12-12)
+
+After the accounts were re-created under the host name (`use-domain.sh`), the phone
+could not register: `REGISTER`, `401`, `REGISTER` with credentials, `401`, repeated
+every 2 s, although a hand-made REGISTER with the same password gave `200 OK`.
+The capture showed why: the Cisco sends `REGISTER sip:<server IP>`, `From:
+<sip:yahaya@<server IP>>` and answers a challenge with `realm="<server IP>"`.
+Kamailio takes the realm from the From domain (`auth_check("$fd", ...)`) and a
+password is stored with its domain, so `yahaya` under the host name does not match.
+
+The phone keeps sending the IP with `<name>`, `<processNodeName>` and the line
+`<proxy>` all set to the host name (tried, with a reset between). **Fix on the
+server:** give the Cisco an account under the IP domain too, in addition to the
+host-name accounts the apps use:
+
+```bash
+read -rsp "Cisco SIP password: " pw; echo
+sudo kamctl add yahaya@<server IP> "$pw"; unset pw
+sudo mysql kamailio -e "select username, domain from subscriber"
+```
+
+Then reset the phone (Settings, then `**#**`): `401`, then `200 OK`. A clean-up that
+removes unknown subscribers removes this row; add it again. Other traps met on the
+way: the phone sends over **TCP** (a capture with `udp` shows nothing); `35.x`
+addresses that connect and reset on port 5080 are internet scanners; a comment
+**inside** an element of the config made the phone report an error in the `.cnf.xml`
+(comments are safe only before the root element).
+
 Capture on the **VPS**, never on the Mac (the phone is behind a switch):
 
 ```bash
@@ -359,8 +389,9 @@ On the Mac, `tcpdump` sees only TFTP and DHCP (they are sent to or from the Mac)
 sudo tcpdump -ni <interface> 'udp port 69 and host <phone>'
 ```
 
-macOS's `tftpd` writes no log. The file's last-read time (`ls -lu`) shows
-whether the phone fetched it.
+macOS's `tftpd` writes no log. The file's last-read time (`ls -lu`) is **not**
+reliable: APFS stops updating it once it is newer than the last change. Use the
+capture above to see what the phone asks for.
 
 ### Test call from a Mac
 
@@ -464,7 +495,8 @@ failed). It was the connection to Kamailio being closed (see §10).
 - A **live** list of registered users on the phone: [DIRECTORY.md](DIRECTORY.md) (task 1 done with a hand-made list; tasks 2 to 5 open).
 - Calling **from** the phone works to a user name picked from the directory (task 2 of DIRECTORY.md); dialling digits on the keypad to a name is not possible, so non-numeric accounts are reached only through the directory. DTMF is untested.
 - **Handset earpiece is silent**, the speaker works and the microphone path carries audio. Reseat both ends of the handset cable, check the headset button is off, then try another cable or handset.
-- Move the phone to the domain name instead of the IP, or remove the IP-domain
-  account if it was added only to get started.
+- The phone registers under the IP, so its account must exist under the IP domain
+  (§9, "Domain of the registration"). Moving it to the host name did not work with
+  any config field tried.
 - A fixed address (or a better home) for the TFTP files.
 - Optional: uninstall `dnsmasq` from the Mac (`brew uninstall dnsmasq`).

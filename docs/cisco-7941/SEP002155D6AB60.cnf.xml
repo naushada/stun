@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Config for Cisco CP-7941G, MAC 00:21:55:D6:AB:60 (SIP firmware).
+<!-- Config for Cisco CP-7941G (autoAnswerEnabled: 0 = ring and wait for a person, 2 = answer
+     by itself on the speaker; keep comments out of the elements, the phone's parser rejects them), MAC 00:21:55:D6:AB:60 (SIP firmware).
      Replace SIP_USER and SIP_PASSWORD before serving it; do not commit real
      credentials. The phone fetches this file by TFTP from the address in DHCP
      option 150. -->
@@ -93,13 +94,11 @@
       <line button="1">
         <featureID>9</featureID>
         <featureLabel>SIP_USER</featureLabel>
-        <proxy>USECALLMANAGER</proxy>
+        <proxy>in-media.duckdns.org</proxy>
         <port>5080</port>
         <name>SIP_USER</name>
         <displayName>SIP_USER</displayName>
         <autoAnswer>
-          <!-- 0 = ring and wait for a person; 2 = answer by itself on the speaker (for tests
-               with nobody at the phone) -->
           <autoAnswerEnabled>0</autoAnswerEnabled>
         </autoAnswer>
         <callWaiting>3</callWaiting>

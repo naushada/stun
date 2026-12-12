@@ -1,0 +1,6 @@
+<!-- Dial rules for the Cisco 7941 (SIP). The config names this file in <dialTemplate>.
+     One rule: any number, sent after 3 seconds of no more digits or when # is pressed.
+     Without the file the phone logs "TFTP dialplan.xml error". -->
+<DIALTEMPLATE>
+  <TEMPLATE MATCH="*" Timeout="3"/>
+</DIALTEMPLATE>
