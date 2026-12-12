@@ -31,3 +31,6 @@
 # ctags index at the repository root
 /tags
 library/ios/build/
+
+# local scratch notes
+docs/command.txt
